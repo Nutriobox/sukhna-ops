@@ -75,6 +75,16 @@ class StockRepository {
         ProductionFlow.transform(rows, date)
     }
 
+    /** PMRs already fully issued (pending = 0) for a production date. */
+    suspend fun submittedPmrs(date: String): List<StockPmr> = withContext(Dispatchers.IO) {
+        val rows = loadPfRows(force = false) ?: return@withContext emptyList()
+        ProcessFlow.transform(rows, date, submitted = true)
+    }
+
+    /** Stock lot by its batch code (any material), for barcode-gun scans. */
+    fun lotByCode(code: String): BatchCode? =
+        lots.firstOrNull { it.batchCode.equals(code, ignoreCase = true) && it.availableQty > 0 }
+
     fun batchCodesFor(material: String): List<BatchCode> =
         lots.filter { it.materialCode == material && it.availableQty > 0 }
 

@@ -2,7 +2,9 @@ package com.nutriobox.dutyallocation.ui.stock
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,6 +27,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,11 +43,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -56,11 +61,9 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.nutriobox.dutyallocation.data.stock.BatchCode
 import com.nutriobox.dutyallocation.data.stock.ScanEntry
 import com.nutriobox.dutyallocation.data.stock.StockCore
 import com.nutriobox.dutyallocation.data.stock.StockEntryKind
@@ -68,87 +71,93 @@ import com.nutriobox.dutyallocation.data.stock.StockEntryLine
 import com.nutriobox.dutyallocation.data.stock.StockPmr
 import com.nutriobox.dutyallocation.data.stock.StockRepository
 import com.nutriobox.dutyallocation.ui.theme.Fresh
+import kotlinx.coroutines.launch
 
-private data class QtyTarget(val materialCode: String, val materialName: String, val batchCode: String, val uom: String, val pending: Double)
-
+/**
+ * Stock Issue list / table.
+ *  - [submittedMode] = false → "Pending PMR": PMRs still owed raw material; scan to issue; Post → Challan.
+ *  - [submittedMode] = true  → "Submitted PMR": PMRs already fully issued (pending 0); view only.
+ *
+ * Flow: product card (batches clubbed) → table with a batch-tab row across the top → scan.
+ * A barcode scan lands on whichever batch of the product still needs that material.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit) {
+fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boolean, onBack: () -> Unit) {
     val config by repo.config.collectAsState()
     val rules = StockCore.effectiveRules(config)
     val today = StockCore.today()
-
     val scope = rememberCoroutineScope()
+
     var date by remember { mutableStateOf(StockCore.today()) }
     var pmrs by remember { mutableStateOf<List<StockPmr>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var sel by remember { mutableStateOf<StockPmr?>(null) }
     var selProduct by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(date) { loading = true; sel = null; selProduct = null; pmrs = repo.pendingPmrs(date); loading = false }
-    val scans = remember { mutableStateListOf<ScanEntry>() }
+    var sel by remember { mutableStateOf<StockPmr?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
-    var qty by remember { mutableStateOf<QtyTarget?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanText by remember { mutableStateOf("") }
-    // Hardware barcode scanner (acts as a keyboard): capture keystrokes on the batch page
-    // without needing to tap the text box; a code ends with Enter and auto-registers.
-    val scannerFocus = remember(sel) { FocusRequester() }
-    val hwBuffer = remember(sel) { StringBuilder() }
-    var hwLastAt by remember(sel) { mutableStateOf(0L) }
     var manualFocused by remember { mutableStateOf(false) }
 
-    val batchMap = remember(sel) {
-        sel?.items?.map { it.materialCode }?.distinct()?.associateWith { repo.batchCodesFor(it) } ?: emptyMap()
-    }
-    val views = remember(sel, scans.toList()) {
-        sel?.let { StockCore.reorderIssueLines(StockCore.issueLineViews(it.items, scans)) } ?: emptyList()
+    LaunchedEffect(date, submittedMode) {
+        loading = true; sel = null; selProduct = null
+        pmrs = if (submittedMode) repo.submittedPmrs(date) else repo.pendingPmrs(date)
+        loading = false
     }
 
-    fun openQty(materialCode: String, batchCode: String) {
-        val s = sel ?: return
-        val item = s.items.firstOrNull { it.materialCode == materialCode } ?: return
-        val v = views.firstOrNull { it.materialCode == materialCode } ?: return
-        qty = QtyTarget(materialCode, item.materialName, batchCode, item.uom, maxOf(0.0, v.pendingQty))
+    // Scans are kept per PMR-batch so switching batch tabs never loses what was scanned.
+    val scanMap = remember { mutableStateMapOf<String, SnapshotStateList<ScanEntry>>() }
+    fun keyOf(p: StockPmr) = "${p.pmrNo}#${p.batchNo}"
+    val selKey = sel?.let { keyOf(it) } ?: ""
+    val scans: SnapshotStateList<ScanEntry> = remember(selKey) { scanMap.getOrPut(selKey) { mutableStateListOf() } }
+
+    val batchMap = remember(sel) {
+        sel?.let { s -> StockCore.issuableItems(s.items).map { it.materialCode }.distinct().associateWith { repo.batchCodesFor(it) } } ?: emptyMap()
     }
-    fun tryIssue(materialCode: String, batch: BatchCode) {
-        val check = StockCore.validateIssueScan(batch, batchMap[materialCode] ?: emptyList(), materialCode, today, config, scans)
+    val views = sel?.let { s ->
+        StockCore.reorderIssueLines(StockCore.issueLineViews(StockCore.issuableItems(s.items), scans.toList()))
+    } ?: emptyList()
+    // Hide rows with nothing scanned/issued yet (Scan = 0). WIP/FG output lines never appear here.
+    val visibleViews = views.filter { it.scannedQty > 0 }
+
+    // Pending owed for one material on one PMR (requested − already issued − scanned in app).
+    fun pendingOf(p: StockPmr, mat: String): Double {
+        val item = StockCore.issuableItems(p.items).firstOrNull { it.materialCode == mat } ?: return 0.0
+        val scanned = scanMap[keyOf(p)]?.filter { it.materialCode == mat }?.sumOf { it.qty } ?: 0.0
+        return maxOf(0.0, item.pmrQty - item.issuedQty - scanned)
+    }
+
+    // Barcode-gun / typed path. Finds the lot, picks the batch of this product that still needs
+    // the material, runs validations, and registers the pending quantity automatically.
+    fun registerScanned(raw: String) {
+        val norm = raw.trim().uppercase()
+        if (norm.isEmpty()) return
+        val lot = repo.lotByCode(norm)
+        if (lot == null) { error = "Batch \"$raw\" is not a stock lot."; return }
+        val mat = lot.materialCode
+        val siblings = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
+        val ordered = listOfNotNull(sel) + siblings.filter { keyOf(it) != selKey }
+        val target = ordered.firstOrNull { p ->
+            StockCore.issuableItems(p.items).any { it.materialCode == mat } && pendingOf(p, mat) > 0
+        }
+        if (target == null) { error = "Nothing pending for ${lot.materialCode} on this product."; return }
+        val list = scanMap.getOrPut(keyOf(target)) { mutableStateListOf() }
+        val check = StockCore.validateIssueScan(lot, repo.batchCodesFor(mat), mat, today, config, list.toList())
         if (!check.ok) { error = check.reason; return }
-        openQty(materialCode, batch.batchCode)
+        list.add(ScanEntry(mat, lot.batchCode, pendingOf(target, mat), System.currentTimeMillis()))
+        if (keyOf(target) != selKey) sel = target
+        scanText = ""
     }
-    fun onScanSubmit(code: String) {
-        val norm = code.trim().uppercase()
-        if (norm.isEmpty()) return
-        for ((mat, lots) in batchMap) {
-            val hit = lots.firstOrNull { it.batchCode.uppercase() == norm }
-            if (hit != null) { scanText = ""; tryIssue(mat, hit); return }
-        }
-        error = "Batch \"$code\" is not a stock lot for any pending item on this PMR."
-    }
-    // Barcode-gun path: match the lot, run validations, and register the material's
-    // pending quantity straight away — no quantity pop-up, no tapping the field.
-    fun registerScanned(code: String) {
-        val norm = code.trim().uppercase()
-        if (norm.isEmpty()) return
-        for ((mat, lots) in batchMap) {
-            val hit = lots.firstOrNull { it.batchCode.uppercase() == norm } ?: continue
-            val check = StockCore.validateIssueScan(hit, batchMap[mat] ?: emptyList(), mat, today, config, scans)
-            if (!check.ok) { error = check.reason; return }
-            val pend = maxOf(0.0, views.firstOrNull { it.materialCode == mat }?.pendingQty ?: 0.0)
-            if (pend > 0) scans.add(ScanEntry(mat, hit.batchCode, pend, System.currentTimeMillis()))
-            scanText = ""
-            return
-        }
-        error = "Batch \"$code\" is not a stock lot for any pending item on this PMR."
-    }
+
     fun onPost() {
         val s = sel ?: return
-        val byBatch = LinkedHashMap<String, StockEntryLine>()
+        val byBatch = LinkedHashMap<String, com.nutriobox.dutyallocation.data.stock.StockEntryLine>()
         for (sc in scans) {
             val item = s.items.first { it.materialCode == sc.materialCode }
-            val key = "${sc.materialCode}:${sc.batchCode}"
-            val cur = byBatch[key]
-            byBatch[key] = StockEntryLine(sc.materialCode, item.materialName, sc.batchCode, (cur?.qty ?: 0.0) + sc.qty, item.uom)
+            val k = "${sc.materialCode}:${sc.batchCode}"
+            val cur = byBatch[k]
+            byBatch[k] = StockEntryLine(sc.materialCode, item.materialName, sc.batchCode, (cur?.qty ?: 0.0) + sc.qty, item.uom)
         }
         val entry = repo.post(
             kind = StockEntryKind.ISSUE, bomCode = s.bomCode, batchNo = s.batchNo, jobName = s.jobName,
@@ -166,57 +175,24 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
             text = { Text(error!!) },
         )
     }
-    qty?.let { t ->
-        var txt by remember(t) { mutableStateOf(if (t.pending > 0) fmtQty(t.pending) else "") }
-        AlertDialog(
-            onDismissRequest = { qty = null },
-            confirmButton = {
-                TextButton(onClick = {
-                    val q = txt.replace(',', '.').toDoubleOrNull()
-                    if (q != null && q > 0) { scans.add(ScanEntry(t.materialCode, t.batchCode, q, System.currentTimeMillis())); qty = null }
-                }) { Text("Add scan") }
-            },
-            dismissButton = { TextButton(onClick = { qty = null }) { Text("Cancel") } },
-            title = { Text(t.materialName) },
-            text = {
-                Column {
-                    Text("Batch ${t.batchCode} · pending ${fmtQty(t.pending)} ${t.uom}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(value = txt, onValueChange = { txt = it }, singleLine = true,
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal), label = { Text("Quantity") })
-                }
-            },
-        )
-    }
+
+    val productBatches = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
-                    when {
-                        sel != null -> Column {
-                            Text(sel!!.bomName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                            Text("${sel!!.pmrNo} · Batch ${sel!!.batchNo}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        selProduct != null -> Column {
-                            Text(selProduct!!, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                            Text("Select a batch", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        else -> Text("Pending PMRs")
-                    }
+                    val s = sel
+                    if (s != null) Column {
+                        Text(s.bomName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Text("${s.pmrNo} · Batch ${s.batchNo}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else Text(if (submittedMode) "Submitted PMRs" else "Pending PMRs")
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        when {
-                            result != null -> onBack()
-                            sel != null -> sel = null
-                            selProduct != null -> selProduct = null
-                            else -> onBack()
-                        }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+                        if (result == null && sel != null) { sel = null; selProduct = null; scanText = "" } else onBack()
+                    }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -226,41 +202,34 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
             when {
                 result != null -> ResultSticker("STOCK ISSUE · CHALLAN", result!!, sel!!.bomName, "${sel!!.pmrNo} · Batch ${sel!!.batchNo}",
                     scans.map { "${it.batchCode} — ${fmtQty(it.qty)}" }) {
-                    sel = null; selProduct = null; result = null; scans.clear(); scope.launch { pmrs = repo.pendingPmrs(date) }
+                    scans.clear(); sel = null; selProduct = null; result = null
+                    scope.launch { pmrs = repo.pendingPmrs(date) }
                 }
                 sel == null -> {
                     ValidationChip(rules); Spacer(Modifier.height(8.dp))
-                    if (selProduct == null) {
-                        // Level 1 — one card per product (batches clubbed). Process Flow Report feeds by date.
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { date = StockCore.addDays(date, -1) }) { Icon(Icons.Filled.ChevronLeft, "Previous day") }
-                            Text(date.split("-").reversed().joinToString("/"), Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                            IconButton(onClick = { date = StockCore.addDays(date, 1) }) { Icon(Icons.Filled.ChevronRight, "Next day") }
-                            TextButton(onClick = { date = StockCore.today() }) { Text("Today") }
-                        }
-                        if (loading) Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
-                        else if (pmrs.isEmpty()) Text("No pending PMRs for this date.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
-                        val products = pmrs.groupBy { it.bomName }.toList()
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(products) { (name, batches) ->
-                                Card(onClick = { selProduct = name }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Text(name, fontWeight = FontWeight.Bold)
-                                        Text("${batches.size} batch${if (batches.size == 1) "" else "es"} · tap to choose a batch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // Level 2 — the chosen product's batches.
-                        val batches = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(batches) { p ->
-                                Card(onClick = { sel = p; scans.clear(); expanded = null }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                    Column(Modifier.padding(14.dp)) {
-                                        Text("Batch ${p.batchNo}", fontWeight = FontWeight.Bold)
-                                        Text("${p.pmrNo} · ${p.items.size} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                    // Date filter — the Process Flow Report feeds PMRs by production date.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { date = StockCore.addDays(date, -1) }) { Icon(Icons.Filled.ChevronLeft, "Previous day") }
+                        Text(date.split("-").reversed().joinToString("/"), Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        IconButton(onClick = { date = StockCore.addDays(date, 1) }) { Icon(Icons.Filled.ChevronRight, "Next day") }
+                        TextButton(onClick = { date = StockCore.today() }) { Text("Today") }
+                    }
+                    if (loading) Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
+                    else if (pmrs.isEmpty()) Text(
+                        if (submittedMode) "No submitted PMRs for this date." else "No pending PMRs for this date.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp),
+                    )
+                    // One card per product — its batches are clubbed together.
+                    val products = pmrs.groupBy { it.bomName }.toList()
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(products) { (name, batches) ->
+                            Card(
+                                onClick = { selProduct = name; sel = batches.minByOrNull { it.batchNo }; scanText = "" },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            ) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text(name, fontWeight = FontWeight.Bold)
+                                    Text("${batches.size} batch${if (batches.size == 1) "" else "es"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -268,24 +237,34 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                 }
                 else -> {
                     ValidationChip(rules)
-                    Spacer(Modifier.height(8.dp))
-                    HeaderRow()
-                    // Hide rows not yet scanned/issued (Scan = 0), e.g. the WIP output line.
-                    val visibleViews = views.filter { it.scannedQty > 0 }
-                    // Keep the hidden scanner sink focused whenever the manual box isn't, so a
-                    // barcode gun registers without the operator tapping anything.
-                    LaunchedEffect(sel, manualFocused, qty, error) {
-                        if (!manualFocused && qty == null && error == null) runCatching { scannerFocus.requestFocus() }
+                    Spacer(Modifier.height(6.dp))
+                    // Batch tabs across the top, left → right.
+                    if (productBatches.size > 1) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
+                            productBatches.forEach { p ->
+                                FilterChip(
+                                    selected = keyOf(p) == selKey,
+                                    onClick = { sel = p; scanText = ""; expanded = null },
+                                    label = { Text("Batch ${p.batchNo}") },
+                                    modifier = Modifier.padding(end = 8.dp),
+                                )
+                            }
+                        }
                     }
-                    androidx.compose.foundation.layout.Box(
-                        Modifier
-                            .size(1.dp)
-                            .focusRequester(scannerFocus)
-                            .focusable()
-                            .onKeyEvent { ke ->
+                    HeaderRow()
+                    // Keep the hidden barcode sink focused so a gun registers without tapping anything.
+                    if (!submittedMode) {
+                        val scannerFocus = remember { FocusRequester() }
+                        val hwBuffer = remember { StringBuilder() }
+                        var hwLastAt by remember { mutableStateOf(0L) }
+                        LaunchedEffect(sel, manualFocused, error) {
+                            if (!manualFocused && error == null) runCatching { scannerFocus.requestFocus() }
+                        }
+                        Box(
+                            Modifier.size(1.dp).focusRequester(scannerFocus).focusable().onKeyEvent { ke ->
                                 if (ke.type != KeyEventType.KeyDown) return@onKeyEvent false
                                 val now = System.currentTimeMillis()
-                                if (now - hwLastAt > 400) hwBuffer.setLength(0) // new scan burst
+                                if (now - hwLastAt > 400) hwBuffer.setLength(0)
                                 hwLastAt = now
                                 when (ke.key) {
                                     Key.Enter, Key.NumPadEnter -> {
@@ -299,13 +278,13 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                                     }
                                 }
                             }
-                    )
+                        )
+                    }
                     LazyColumn(Modifier.weight(1f)) {
                         items(visibleViews) { v ->
-                            val all = batchMap[v.materialCode] ?: emptyList()
+                            val all = repo.batchCodesFor(v.materialCode)
                             val usable = StockCore.issuableBatches(all, v.materialCode, today, config)
                             val blocked = if (rules.nearExpiry) all.filter { StockCore.isNearExpiry(it.expiry, today, rules.days) } else emptyList()
-                            val allowed = StockCore.nextAllowedBatch(all, v.materialCode, today, config, scans)
                             val isOpen = expanded == v.materialCode
                             Column {
                                 Row(
@@ -317,50 +296,45 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                                         Text("${usable.size} issuable" + (if (blocked.isNotEmpty()) " · ${blocked.size} blocked" else "") + (if (isOpen) " ▾" else " ▸"),
                                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    NumCell("${fmtQty(v.pmrQty)}")
+                                    NumCell(fmtQty(v.pmrQty))
                                     NumCell(fmtQty(v.scannedQty), if (v.scannedQty > 0) Fresh else MaterialTheme.colorScheme.onSurfaceVariant)
                                     NumCell(fmtQty(v.pendingQty), if (v.pendingQty < 0) ExcessAmber else if (v.pendingQty <= 0.0) Fresh else PendingRed, bold = true)
                                 }
-                                if (isOpen) {
-                                    (usable + blocked).forEach { b ->
+                                if (isOpen && !submittedMode) {
+                                    usable.forEach { b ->
                                         val isBlocked = blocked.contains(b)
-                                        val isLocked = !isBlocked && rules.fifo && allowed != null && b.batchCode != allowed
-                                        val disabled = isBlocked || isLocked
                                         Row(
-                                            Modifier.fillMaxWidth().clickable(enabled = !disabled) { tryIssue(v.materialCode, b) }.padding(vertical = 8.dp, horizontal = 4.dp),
+                                            Modifier.fillMaxWidth().clickable(enabled = !isBlocked) { registerScanned(b.batchCode) }.padding(vertical = 8.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Column(Modifier.width(110.dp)) {
-                                                Text(b.batchCode, fontWeight = FontWeight.Bold, color = if (isBlocked) PendingRed else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall)
+                                                Text(b.batchCode, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                                                 Text("recv ${b.receivedAt}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                             Text("exp ${b.expiry}", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             Text("${fmtQty(b.availableQty)} ${b.uom}", style = MaterialTheme.typography.labelSmall)
-                                            Spacer(Modifier.width(10.dp))
-                                            Text(
-                                                if (isBlocked) "⛔ expiry" else if (isLocked) "🔒 FIFO" else "+ issue",
-                                                color = if (isBlocked) PendingRed else if (isLocked) MaterialTheme.colorScheme.onSurfaceVariant else Fresh,
-                                                fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall,
-                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = scanText, onValueChange = { scanText = it },
-                            modifier = Modifier.weight(1f).onFocusChanged { manualFocused = it.isFocused }, singleLine = true,
-                            label = { Text("Type batch code (auto-scan is on)") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
-                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onScanSubmit(scanText) }),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { onScanSubmit(scanText) }) { Text("Add") }
-                    }
-                    val canPost = StockCore.canPostIssue(visibleViews)
-                    Button(onClick = { onPost() }, enabled = canPost, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                        Text(if (canPost) "Post → Challan" else "Pending ${visibleViews.count { it.pendingQty > 0 }}")
+                    if (!submittedMode) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = scanText, onValueChange = { scanText = it },
+                                modifier = Modifier.weight(1f).onFocusChanged { manualFocused = it.isFocused }, singleLine = true,
+                                label = { Text("Type batch code (auto-scan is on)") },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
+                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { registerScanned(scanText) }),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { registerScanned(scanText) }) { Text("Add") }
+                        }
+                        val canPost = StockCore.canPostIssue(visibleViews)
+                        Button(onClick = { onPost() }, enabled = canPost, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                            Text(if (canPost) "Post → Challan" else "Pending ${visibleViews.count { it.pendingQty > 0 }}")
+                        }
                     }
                 }
             }

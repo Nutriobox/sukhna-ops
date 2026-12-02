@@ -73,9 +73,9 @@ fun StockHomeScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
             ValidationChip(rules)
             Spacer(Modifier.height(14.dp))
-            Tile("Stock Issue", "Scan batch codes against a pending PMR", Icons.Filled.Inventory2, dutyColorsFor(0), onIssue)
-            Spacer(Modifier.height(14.dp))
             Tile("Plan Production (Job + PMR)", "Pick BOMs, set batches, submit to PACT", Icons.Filled.EditCalendar, dutyColorsFor(1), onPlan)
+            Spacer(Modifier.height(14.dp))
+            Tile("Stock Issue", "Pending & submitted PMRs — scan to issue", Icons.Filled.Inventory2, dutyColorsFor(0), onIssue)
             Spacer(Modifier.height(14.dp))
             Tile("Submitted", "Track Job / PMR numbers from PACT", Icons.AutoMirrored.Filled.ListAlt, dutyColorsFor(2), onSubmitted)
             Spacer(Modifier.height(14.dp))

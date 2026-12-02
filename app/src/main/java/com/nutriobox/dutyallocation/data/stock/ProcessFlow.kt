@@ -21,7 +21,8 @@ object ProcessFlow {
     private fun str(s: Any?): String = (s?.toString() ?: "").trim()
     private fun datePart(s: Any?): String = str(s).take(10) // "2026-11-21T00:00:00" -> "2026-11-21"
 
-    fun transform(rows: List<List<Any?>>, date: String): List<StockPmr> {
+    /** [submitted] = true returns PMRs already fully issued (pending 0); false returns the still-pending ones. */
+    fun transform(rows: List<List<Any?>>, date: String, submitted: Boolean = false): List<StockPmr> {
         if (rows.isEmpty()) return emptyList()
         val header = rows[0]
         fun col(vararg names: String): Int {
@@ -78,8 +79,8 @@ object ProcessFlow {
         }
 
         return byPmr.values
-            // keep PMRs that still have something to issue
-            .filter { agg -> agg.items.any { it.pmrQty > it.issuedQty } }
+            // Split by issue state: pending = some raw material still owed; submitted = all issued.
+            .filter { agg -> StockCore.pmrIsSubmitted(agg.items) == submitted }
             .map { agg ->
                 StockPmr(
                     pmrNo = agg.pmrNo,

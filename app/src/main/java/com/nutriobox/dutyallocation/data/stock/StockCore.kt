@@ -57,6 +57,23 @@ object StockCore {
     fun canPostIssue(views: List<IssueLineView>): Boolean =
         views.isNotEmpty() && views.all { it.pendingQty <= 0 }
 
+    /** A WIP / finished-good OUTPUT line (code WP…/FG…) — produced, not issued, so never shown
+     *  in the issue table and never counted toward a PMR's pending quantity. */
+    fun isOutputLine(materialCode: String): Boolean {
+        val c = materialCode.trim().uppercase()
+        return c.startsWith("WP") || c.startsWith("FG")
+    }
+
+    /** The real issuable (raw/packaging) lines of a PMR — everything except the output line(s). */
+    fun issuableItems(items: List<StockPmrItem>): List<StockPmrItem> =
+        items.filter { !isOutputLine(it.materialCode) }
+
+    /** Submitted = every issuable line is fully issued (pending 0). Pending = anything still owed. */
+    fun pmrIsSubmitted(items: List<StockPmrItem>): Boolean {
+        val issuable = issuableItems(items)
+        return issuable.isNotEmpty() && issuable.all { it.issuedQty >= it.pmrQty - 1e-6 }
+    }
+
     private fun remainingQty(batch: BatchCode, scans: List<ScanEntry>): Double {
         val used = scans.filter { it.batchCode == batch.batchCode }.sumOf { it.qty }
         return r3(batch.availableQty - used)
