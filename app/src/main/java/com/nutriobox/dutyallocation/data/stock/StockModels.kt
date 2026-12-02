@@ -90,6 +90,23 @@ data class StockEntry(
     val createdBy: String = "unknown",
 )
 
+/**
+ * One job's production-tracking line (from the PACT Process Flow Report).
+ *   stage1Input = Σ Request Qty of the job's raw-material requests (the stage-1 inputs)
+ *   ideal       = Σ FG Qty produced/target for the job
+ *   pending     = ideal − produced (0 until live WIP punch feeds `produced`)
+ */
+data class ProductionRow(
+    val job: String,
+    val productName: String,
+    val productionDate: String,
+    val stage1Input: Double,
+    val stage1Unit: String,
+    val ideal: Double,
+    val idealUnit: String,
+    val pending: Double,
+)
+
 data class ReportRow(
     val jobName: String,
     val batchNo: Int,

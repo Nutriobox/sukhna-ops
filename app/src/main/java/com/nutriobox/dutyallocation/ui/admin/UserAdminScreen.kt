@@ -112,6 +112,7 @@ fun UserAdminScreen(
             onEmployees = viewModel::onEmployees,
             onOutlet = viewModel::onOutlet,
             onJobIssuance = viewModel::onJobIssuance,
+            onProduction = viewModel::onProduction,
             onAdmin = viewModel::onAdmin,
             onSave = viewModel::save,
             onCancel = viewModel::cancelEditor
@@ -188,6 +189,7 @@ private fun UserEditorDialog(
     onEmployees: (Boolean) -> Unit,
     onOutlet: (Boolean) -> Unit,
     onJobIssuance: (Boolean) -> Unit,
+    onProduction: (Boolean) -> Unit,
     onAdmin: (Boolean) -> Unit,
     onSave: () -> Unit,
     onCancel: () -> Unit
@@ -236,6 +238,7 @@ private fun UserEditorDialog(
                 ToggleRow("Employees", state.canEmployees, onEmployees, !state.saving)
                 ToggleRow("Outlet Attendance", state.canOutlet, onOutlet, !state.saving)
                 ToggleRow("Sukhna Job & Issuance", state.canJobIssuance, onJobIssuance, !state.saving)
+                ToggleRow("Sukhna Production Tracking", state.canProduction, onProduction, !state.saving)
                 ToggleRow("User Management (admin)", state.isAdmin, onAdmin, !state.saving && !state.isSelf)
                 if (state.isSelf) {
                     Text(

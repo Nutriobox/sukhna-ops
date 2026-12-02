@@ -18,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.EditCalendar
-import androidx.compose.material.icons.filled.Factory
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TableChart
@@ -50,7 +49,6 @@ fun StockHomeScreen(
     onIssue: () -> Unit,
     onPlan: () -> Unit,
     onSubmitted: () -> Unit,
-    onWip: () -> Unit,
     onReport: () -> Unit,
     onSettings: () -> Unit,
     onBack: () -> Unit,
@@ -81,9 +79,7 @@ fun StockHomeScreen(
             Spacer(Modifier.height(14.dp))
             Tile("Submitted", "Track Job / PMR numbers from PACT", Icons.AutoMirrored.Filled.ListAlt, dutyColorsFor(2), onSubmitted)
             Spacer(Modifier.height(14.dp))
-            Tile("WIP Punch", "Punch WIP output per Job / Batch", Icons.Filled.Factory, dutyColorsFor(3), onWip)
-            Spacer(Modifier.height(14.dp))
-            Tile("Stock Report", "Date-wise ideal / punched / pending", Icons.Filled.TableChart, dutyColorsFor(4), onReport)
+            Tile("Stock Report", "Date-wise issue / pending", Icons.Filled.TableChart, dutyColorsFor(4), onReport)
             if (isAdmin) {
                 Spacer(Modifier.height(14.dp))
                 Tile("Validation Settings", "FIFO & near-expiry rules (admin)", Icons.Filled.Settings, dutyColorsFor(5), onSettings)

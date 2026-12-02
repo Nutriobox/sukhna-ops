@@ -71,8 +71,9 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
     var date by remember { mutableStateOf(StockCore.today()) }
     var pmrs by remember { mutableStateOf<List<StockPmr>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(date) { loading = true; pmrs = repo.pendingPmrs(date); loading = false }
     var sel by remember { mutableStateOf<StockPmr?>(null) }
+    var selProduct by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(date) { loading = true; sel = null; selProduct = null; pmrs = repo.pendingPmrs(date); loading = false }
     val scans = remember { mutableStateListOf<ScanEntry>() }
     var expanded by remember { mutableStateOf<String?>(null) }
     var qty by remember { mutableStateOf<QtyTarget?>(null) }
@@ -160,14 +161,27 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
         topBar = {
             TopAppBar(
                 title = {
-                    if (sel == null) Text("Pending PMRs")
-                    else Column {
-                        Text(sel!!.bomName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        Text("${sel!!.pmrNo} · Batch ${sel!!.batchNo}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    when {
+                        sel != null -> Column {
+                            Text(sel!!.bomName, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                            Text("${sel!!.pmrNo} · Batch ${sel!!.batchNo}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        selProduct != null -> Column {
+                            Text(selProduct!!, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                            Text("Select a batch", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        else -> Text("Pending PMRs")
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = { if (sel == null || result != null) onBack() else { sel = null } }) {
+                    IconButton(onClick = {
+                        when {
+                            result != null -> onBack()
+                            sel != null -> sel = null
+                            selProduct != null -> selProduct = null
+                            else -> onBack()
+                        }
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -179,25 +193,41 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
             when {
                 result != null -> ResultSticker("STOCK ISSUE · CHALLAN", result!!, sel!!.bomName, "${sel!!.pmrNo} · Batch ${sel!!.batchNo}",
                     scans.map { "${it.batchCode} — ${fmtQty(it.qty)}" }) {
-                    sel = null; result = null; scans.clear(); scope.launch { pmrs = repo.pendingPmrs(date) }
+                    sel = null; selProduct = null; result = null; scans.clear(); scope.launch { pmrs = repo.pendingPmrs(date) }
                 }
                 sel == null -> {
                     ValidationChip(rules); Spacer(Modifier.height(8.dp))
-                    // Production-date filter — the Process Flow Report feeds pending PMRs by date.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { date = StockCore.addDays(date, -1) }) { Icon(Icons.Filled.ChevronLeft, "Previous day") }
-                        Text(date.split("-").reversed().joinToString("/"), Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        IconButton(onClick = { date = StockCore.addDays(date, 1) }) { Icon(Icons.Filled.ChevronRight, "Next day") }
-                        TextButton(onClick = { date = StockCore.today() }) { Text("Today") }
-                    }
-                    if (loading) Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
-                    else if (pmrs.isEmpty()) Text("No pending PMRs for this date.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(pmrs) { p ->
-                            Card(onClick = { sel = p; scans.clear(); expanded = null }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                Column(Modifier.padding(14.dp)) {
-                                    Text(p.bomName, fontWeight = FontWeight.Bold)
-                                    Text("${p.pmrNo} · Batch ${p.batchNo} · ${p.items.size} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (selProduct == null) {
+                        // Level 1 — one card per product (batches clubbed). Process Flow Report feeds by date.
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { date = StockCore.addDays(date, -1) }) { Icon(Icons.Filled.ChevronLeft, "Previous day") }
+                            Text(date.split("-").reversed().joinToString("/"), Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            IconButton(onClick = { date = StockCore.addDays(date, 1) }) { Icon(Icons.Filled.ChevronRight, "Next day") }
+                            TextButton(onClick = { date = StockCore.today() }) { Text("Today") }
+                        }
+                        if (loading) Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
+                        else if (pmrs.isEmpty()) Text("No pending PMRs for this date.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
+                        val products = pmrs.groupBy { it.bomName }.toList()
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(products) { (name, batches) ->
+                                Card(onClick = { selProduct = name }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Text(name, fontWeight = FontWeight.Bold)
+                                        Text("${batches.size} batch${if (batches.size == 1) "" else "es"} · tap to choose a batch", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Level 2 — the chosen product's batches.
+                        val batches = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(batches) { p ->
+                                Card(onClick = { sel = p; scans.clear(); expanded = null }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Text("Batch ${p.batchNo}", fontWeight = FontWeight.Bold)
+                                        Text("${p.pmrNo} · ${p.items.size} items", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                         }
@@ -207,8 +237,10 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                     ValidationChip(rules)
                     Spacer(Modifier.height(8.dp))
                     HeaderRow()
+                    // Hide rows not yet scanned/issued (Scan = 0), e.g. the WIP output line.
+                    val visibleViews = views.filter { it.scannedQty > 0 }
                     LazyColumn(Modifier.weight(1f)) {
-                        items(views) { v ->
+                        items(visibleViews) { v ->
                             val all = batchMap[v.materialCode] ?: emptyList()
                             val usable = StockCore.issuableBatches(all, v.materialCode, today, config)
                             val blocked = if (rules.nearExpiry) all.filter { StockCore.isNearExpiry(it.expiry, today, rules.days) } else emptyList()
@@ -264,9 +296,9 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                         Spacer(Modifier.width(8.dp))
                         OutlinedButton(onClick = { onScanSubmit(scanText) }) { Text("Add") }
                     }
-                    val canPost = StockCore.canPostIssue(views)
+                    val canPost = StockCore.canPostIssue(visibleViews)
                     Button(onClick = { onPost() }, enabled = canPost, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                        Text(if (canPost) "Post → Challan" else "Pending ${views.count { it.pendingQty > 0 }}")
+                        Text(if (canPost) "Post → Challan" else "Pending ${visibleViews.count { it.pendingQty > 0 }}")
                     }
                 }
             }

@@ -36,11 +36,11 @@ import com.nutriobox.dutyallocation.ui.ops.OpsHomeScreen
 import com.nutriobox.dutyallocation.ui.pmr.PlanScreen
 import com.nutriobox.dutyallocation.ui.pmr.PmrHomeScreen
 import com.nutriobox.dutyallocation.ui.pmr.SubmittedScreen
+import com.nutriobox.dutyallocation.ui.stock.ProductionTrackingScreen
 import com.nutriobox.dutyallocation.ui.stock.StockHomeScreen
 import com.nutriobox.dutyallocation.ui.stock.StockIssueScreen
 import com.nutriobox.dutyallocation.ui.stock.StockReportScreen
 import com.nutriobox.dutyallocation.ui.stock.ValidationSettingsScreen
-import com.nutriobox.dutyallocation.ui.stock.WipScreen
 import com.nutriobox.dutyallocation.ui.view.ViewDepartmentsScreen
 import com.nutriobox.dutyallocation.ui.view.ViewDepartmentsViewModel
 
@@ -55,12 +55,12 @@ object Routes {
     const val OUTLET = "outlet"
     const val STOCK_HOME = "stock_home"
     const val STOCK_ISSUE = "stock_issue_screen"
-    const val STOCK_WIP = "stock_wip"
     const val STOCK_REPORT = "stock_report"
     const val STOCK_SETTINGS = "stock_settings"
     const val PMR_HOME = "pmr_home"
     const val PMR_PLAN = "pmr_plan"
     const val PMR_SUBMITTED = "pmr_submitted"
+    const val PRODUCTION_TRACKING = "production_tracking_screen"
 }
 
 @Composable
@@ -114,7 +114,7 @@ private fun SignedInGraph(
             val merged = if (legacy.any { it == "job_issuance" || it == "stock_issue" || it == "pmr" }) legacy + "job_issuance" else legacy
             OpsHomeScreen(
                 userName = user.displayName,
-                allowedKeys = if (user.isAdmin) merged + "job_issuance" else merged,
+                allowedKeys = if (user.isAdmin) merged + setOf("job_issuance", "production_tracking") else merged,
                 onOpenModule = { route -> navController.navigate(route) },
                 onLogout = onLogout
             )
@@ -158,15 +158,14 @@ private fun SignedInGraph(
                 onIssue = { navController.navigate(Routes.STOCK_ISSUE) },
                 onPlan = { navController.navigate(Routes.PMR_PLAN) },
                 onSubmitted = { navController.navigate(Routes.PMR_SUBMITTED) },
-                onWip = { navController.navigate(Routes.STOCK_WIP) },
                 onReport = { navController.navigate(Routes.STOCK_REPORT) },
                 onSettings = { navController.navigate(Routes.STOCK_SETTINGS) },
                 onBack = { navController.popBackStack() },
             )
         }
         composable(Routes.STOCK_ISSUE) { StockIssueScreen(repo = app.stockRepository, operator = user.displayName, onBack = { navController.popBackStack() }) }
-        composable(Routes.STOCK_WIP) { WipScreen(repo = app.stockRepository, operator = user.displayName, onBack = { navController.popBackStack() }) }
         composable(Routes.STOCK_REPORT) { StockReportScreen(repo = app.stockRepository, onBack = { navController.popBackStack() }) }
+        composable(Routes.PRODUCTION_TRACKING) { ProductionTrackingScreen(repo = app.stockRepository, onBack = { navController.popBackStack() }) }
         composable(Routes.STOCK_SETTINGS) { ValidationSettingsScreen(repo = app.stockRepository, isAdmin = user.isAdmin, onBack = { navController.popBackStack() }) }
         composable(Routes.PMR_HOME) {
             PmrHomeScreen(

@@ -24,6 +24,7 @@ data class EditorState(
     val canEmployees: Boolean = false,
     val canOutlet: Boolean = false,
     val canJobIssuance: Boolean = false,
+    val canProduction: Boolean = false,
     val isAdmin: Boolean = false,
     /** Editing your own account: Admin can't be removed (prevents self-lockout). */
     val isSelf: Boolean = false,
@@ -76,6 +77,7 @@ class UserAdminViewModel(
                 canEmployees = "employees" in user.appKeys,
                 canOutlet = "outlet_attendance" in user.appKeys,
                 canJobIssuance = user.appKeys.any { it == "job_issuance" || it == "stock_issue" || it == "pmr" },
+                canProduction = "production_tracking" in user.appKeys,
                 isAdmin = "user_admin" in user.appKeys,
                 isSelf = user.username == selfUsername
             )
@@ -95,6 +97,7 @@ class UserAdminViewModel(
     fun onEmployees(v: Boolean) = updateEditor { it.copy(canEmployees = v) }
     fun onOutlet(v: Boolean) = updateEditor { it.copy(canOutlet = v) }
     fun onJobIssuance(v: Boolean) = updateEditor { it.copy(canJobIssuance = v) }
+    fun onProduction(v: Boolean) = updateEditor { it.copy(canProduction = v) }
     fun onAdmin(v: Boolean) = updateEditor { it.copy(isAdmin = v) }
 
     fun save() {
@@ -116,6 +119,7 @@ class UserAdminViewModel(
                     if (e.canEmployees) add("employees")
                     if (e.canOutlet) add("outlet_attendance")
                     if (e.canJobIssuance) add("job_issuance")
+                    if (e.canProduction) add("production_tracking")
                     if (e.isAdmin || e.isSelf) add("user_admin")
                 }
                 admin.saveUser(token.orEmpty(), e.username.trim(), e.displayName.trim(), e.password, keys)

@@ -3,6 +3,7 @@ package com.nutriobox.dutyallocation.ui.ops
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Place
@@ -62,5 +63,12 @@ enum class AppModule(
         subtitle = "Plan jobs, submit PMRs & issue stock",
         route = Routes.STOCK_HOME,
         icon = Icons.Filled.Inventory2
+    ),
+    PRODUCTION_TRACKING(
+        key = "production_tracking",
+        title = "Sukhna Production Tracking",
+        subtitle = "Stage-1 input, ideal & pending by job",
+        route = Routes.PRODUCTION_TRACKING,
+        icon = Icons.Filled.Insights
     )
 }

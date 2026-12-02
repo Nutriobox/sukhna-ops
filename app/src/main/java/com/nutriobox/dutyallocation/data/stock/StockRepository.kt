@@ -66,6 +66,15 @@ class StockRepository {
         base.filter { "${it.bomCode}:${it.batchNo}" !in done }
     }
 
+    /**
+     * Sukhna Production Tracking rows for a production date, from the same PACT Process Flow
+     * Report feed: Stage-1 input (Σ Request Qty), Ideal (Σ FG Qty) and Pending per job.
+     */
+    suspend fun productionRows(date: String): List<ProductionRow> = withContext(Dispatchers.IO) {
+        val rows = loadPfRows(force = false) ?: return@withContext emptyList()
+        ProductionFlow.transform(rows, date)
+    }
+
     fun batchCodesFor(material: String): List<BatchCode> =
         lots.filter { it.materialCode == material && it.availableQty > 0 }
 
