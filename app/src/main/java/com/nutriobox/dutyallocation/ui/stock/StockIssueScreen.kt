@@ -1,6 +1,7 @@
 package com.nutriobox.dutyallocation.ui.stock
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,6 +46,15 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -80,6 +91,12 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
     var result by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var scanText by remember { mutableStateOf("") }
+    // Hardware barcode scanner (acts as a keyboard): capture keystrokes on the batch page
+    // without needing to tap the text box; a code ends with Enter and auto-registers.
+    val scannerFocus = remember(sel) { FocusRequester() }
+    val hwBuffer = remember(sel) { StringBuilder() }
+    var hwLastAt by remember(sel) { mutableStateOf(0L) }
+    var manualFocused by remember { mutableStateOf(false) }
 
     val batchMap = remember(sel) {
         sel?.items?.map { it.materialCode }?.distinct()?.associateWith { repo.batchCodesFor(it) } ?: emptyMap()
@@ -105,6 +122,22 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
         for ((mat, lots) in batchMap) {
             val hit = lots.firstOrNull { it.batchCode.uppercase() == norm }
             if (hit != null) { scanText = ""; tryIssue(mat, hit); return }
+        }
+        error = "Batch \"$code\" is not a stock lot for any pending item on this PMR."
+    }
+    // Barcode-gun path: match the lot, run validations, and register the material's
+    // pending quantity straight away — no quantity pop-up, no tapping the field.
+    fun registerScanned(code: String) {
+        val norm = code.trim().uppercase()
+        if (norm.isEmpty()) return
+        for ((mat, lots) in batchMap) {
+            val hit = lots.firstOrNull { it.batchCode.uppercase() == norm } ?: continue
+            val check = StockCore.validateIssueScan(hit, batchMap[mat] ?: emptyList(), mat, today, config, scans)
+            if (!check.ok) { error = check.reason; return }
+            val pend = maxOf(0.0, views.firstOrNull { it.materialCode == mat }?.pendingQty ?: 0.0)
+            if (pend > 0) scans.add(ScanEntry(mat, hit.batchCode, pend, System.currentTimeMillis()))
+            scanText = ""
+            return
         }
         error = "Batch \"$code\" is not a stock lot for any pending item on this PMR."
     }
@@ -239,6 +272,34 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                     HeaderRow()
                     // Hide rows not yet scanned/issued (Scan = 0), e.g. the WIP output line.
                     val visibleViews = views.filter { it.scannedQty > 0 }
+                    // Keep the hidden scanner sink focused whenever the manual box isn't, so a
+                    // barcode gun registers without the operator tapping anything.
+                    LaunchedEffect(sel, manualFocused, qty, error) {
+                        if (!manualFocused && qty == null && error == null) runCatching { scannerFocus.requestFocus() }
+                    }
+                    androidx.compose.foundation.layout.Box(
+                        Modifier
+                            .size(1.dp)
+                            .focusRequester(scannerFocus)
+                            .focusable()
+                            .onKeyEvent { ke ->
+                                if (ke.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                val now = System.currentTimeMillis()
+                                if (now - hwLastAt > 400) hwBuffer.setLength(0) // new scan burst
+                                hwLastAt = now
+                                when (ke.key) {
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        val code = hwBuffer.toString(); hwBuffer.setLength(0)
+                                        if (code.isNotBlank()) registerScanned(code)
+                                        true
+                                    }
+                                    else -> {
+                                        val c = ke.utf16CodePoint
+                                        if (c in 32..126) { hwBuffer.append(c.toChar()); true } else false
+                                    }
+                                }
+                            }
+                    )
                     LazyColumn(Modifier.weight(1f)) {
                         items(visibleViews) { v ->
                             val all = batchMap[v.materialCode] ?: emptyList()
@@ -289,8 +350,9 @@ fun StockIssueScreen(repo: StockRepository, operator: String, onBack: () -> Unit
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
-                            value = scanText, onValueChange = { scanText = it }, modifier = Modifier.weight(1f), singleLine = true,
-                            label = { Text("Scan / enter batch code") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
+                            value = scanText, onValueChange = { scanText = it },
+                            modifier = Modifier.weight(1f).onFocusChanged { manualFocused = it.isFocused }, singleLine = true,
+                            label = { Text("Type batch code (auto-scan is on)") }, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onScanSubmit(scanText) }),
                         )
                         Spacer(Modifier.width(8.dp))
