@@ -1,0 +1,29 @@
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+/app/build
+
+# Nested module build outputs
+**/build/
+
+# Signing keys & secrets — never commit
+*.jks
+*.keystore
+keystore.properties
+
+# Dated backup copies
+outlet-backup-*/
+
+# Kotlin compiler error logs
+.kotlin/
+
+# Employee PII — enrollment data kept out of version history
+biometric-bridge/*.csv
+biometric-bridge/.env
