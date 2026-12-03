@@ -16,20 +16,46 @@ import java.util.concurrent.TimeUnit
  * usable on-device immediately — the clearly-marked seam where a real PACT pending-PMR /
  * batch feed + a posting worker would plug in later.
  */
-class StockRepository {
+class StockRepository(private val appContext: android.content.Context? = null) {
 
     private val day = StockCore.today()
 
     private val pmrs = StockSeed.pmrs(day).toMutableList()
-    private val lots = StockSeed.batchCodes(day).toMutableList()
+    // Real batch stock, loaded from the PACT inventory snapshot by loadLots(). Empty until then:
+    // a scan can only match a lot the ERP actually holds, never a demo one.
+    private val lots = mutableListOf<BatchCode>()
     private val wip = StockSeed.wipBatches(day).toMutableList()
     private val entries = mutableListOf<StockEntry>()
     private var challanSeq = 5000
 
-    private val _config = MutableStateFlow(ValidationConfig())
+    // Validation rules are admin-set and must SURVIVE A RESTART, so they are written to the
+    // device's preferences. (They are still per-device: a toggle on one handset does not reach
+    // another — that needs a shared store on the server.)
+    private val prefs = appContext?.getSharedPreferences("stock_validations", android.content.Context.MODE_PRIVATE)
+
+    private fun loadConfig(): ValidationConfig {
+        val p = prefs ?: return ValidationConfig()
+        val d = ValidationConfig()
+        return ValidationConfig(
+            masterOn = p.getBoolean("masterOn", d.masterOn),
+            enforceFifo = p.getBoolean("enforceFifo", d.enforceFifo),
+            blockNearExpiry = p.getBoolean("blockNearExpiry", d.blockNearExpiry),
+            nearExpiryDays = p.getInt("nearExpiryDays", d.nearExpiryDays),
+        )
+    }
+
+    private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<ValidationConfig> = _config
 
-    fun setConfig(cfg: ValidationConfig) { _config.value = cfg }
+    fun setConfig(cfg: ValidationConfig) {
+        _config.value = cfg
+        prefs?.edit()
+            ?.putBoolean("masterOn", cfg.masterOn)
+            ?.putBoolean("enforceFifo", cfg.enforceFifo)
+            ?.putBoolean("blockNearExpiry", cfg.blockNearExpiry)
+            ?.putInt("nearExpiryDays", cfg.nearExpiryDays)
+            ?.apply()
+    }
 
     // ---- PACT Process Flow Report feed (same pipeline as the BOM feed) ----
     private val pfUrl = "https://opsdashboard.sukhnafoods.com/api/costing/pf"
@@ -83,6 +109,142 @@ class StockRepository {
     private var pmFetchedAt = 0L
 
     /** Product code → Inventory Category ("Raw Material", "Finished Goods", …; "-" when unset). Cached 10 min. */
+    // ---- Shared validation rules ---------------------------------------------------------
+    // Company rules, not device preferences: the master app POSTs them and every handset GETs
+    // them, so FIFO cannot be switched off on one scanner. The preference copy written by
+    // setConfig() is the offline fallback — the last rules this device was told about.
+    private val cfgUrl = "https://opsdashboard.sukhnafoods.com/api/stock-validations"
+    /** When the shared rules were last read. Null if this device has never reached the server. */
+    var configSyncedAt: Long? = null
+        private set
+
+    /** Pull the shared rules. False leaves this device on its last known copy. */
+    suspend fun loadSharedConfig(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$cfgUrl?t=${System.currentTimeMillis()}").get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw RuntimeException("config ${resp.code}")
+                val o = JSONObject(resp.body?.string().orEmpty())
+                if (!o.optBoolean("ok", false)) throw RuntimeException("config not ok")
+                val cur = _config.value
+                setConfig(
+                    ValidationConfig(
+                        masterOn = o.optBoolean("masterOn", cur.masterOn),
+                        enforceFifo = o.optBoolean("enforceFifo", cur.enforceFifo),
+                        blockNearExpiry = o.optBoolean("blockNearExpiry", cur.blockNearExpiry),
+                        nearExpiryDays = o.optInt("nearExpiryDays", cur.nearExpiryDays),
+                    )
+                )
+                configSyncedAt = System.currentTimeMillis()
+                true
+            }
+        }.getOrElse { false }
+    }
+
+    /** Save the rules for EVERY device. The local copy is updated either way. */
+    suspend fun saveSharedConfig(cfg: ValidationConfig, by: String = "app"): Boolean = withContext(Dispatchers.IO) {
+        setConfig(cfg)
+        runCatching {
+            val body = JSONObject()
+                .put("masterOn", cfg.masterOn)
+                .put("enforceFifo", cfg.enforceFifo)
+                .put("blockNearExpiry", cfg.blockNearExpiry)
+                .put("nearExpiryDays", cfg.nearExpiryDays)
+                .put("updatedBy", by)
+            val req = Request.Builder().url(cfgUrl)
+                .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            http.newCall(req).execute().use { resp ->
+                resp.isSuccessful && JSONObject(resp.body?.string().orEmpty()).optBoolean("ok", false)
+            }
+        }.getOrElse { false }
+    }
+
+    // ---- Live batch stock (PACT inventory snapshot) -------------------------------------
+    // /api/inventory serves one row per product+batch+warehouse with qty, unit, mfg and expiry.
+    // It is what a scanned barcode is matched against, and what FIFO / near-expiry read.
+    private val invUrl = "https://opsdashboard.sukhnafoods.com/api/inventory"
+    private var lotsFetchedAt = 0L
+    private val lotsTtlMs = 600_000L
+    /** syncedAt reported by the feed — how old the ERP snapshot is. Null until a load succeeds. */
+    var lotsSyncedAt: String? = null
+        private set
+    /** True once real lots are in hand. While false nothing can be scanned, by design. */
+    var lotsLoaded: Boolean = false
+        private set
+
+    /** The feed sends "09/May/2026"; the app compares ISO dates as plain strings. */
+    private fun isoDate(raw: String?): String {
+        val t = (raw ?: "").trim()
+        if (t.isEmpty() || t == "-") return ""
+        return runCatching {
+            java.time.LocalDate.parse(
+                t, java.time.format.DateTimeFormatter.ofPattern("d/MMM/uuuu", java.util.Locale.ENGLISH)
+            ).toString()
+        }.getOrElse { "" }
+    }
+
+    /**
+     * Ask the dashboard to queue a fresh inventory sync on the warm AWS worker, which re-reads
+     * PACT and writes a new snapshot. Returns true if the job was accepted — the snapshot itself
+     * lands a minute or two later, so callers poll loadLots(force = true) until syncedAt moves.
+     * This is what makes a batch produced in-house TODAY scannable the same day.
+     */
+    suspend fun requestStockSync(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("https://opsdashboard.sukhnafoods.com/api/sync-inventory")
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                resp.isSuccessful && JSONObject(resp.body?.string().orEmpty()).optBoolean("ok", false)
+            }
+        }.getOrElse { false }
+    }
+
+    /**
+     * Load the batch stock. Returns true if lots are in hand (fresh or cached).
+     * A material+batch can sit in several warehouses (Dry Store, De-Canting Area …); those rows are
+     * merged into one lot — quantities summed, the earliest mfg and expiry kept — so a scan sees the
+     * whole holding of that batch rather than whichever warehouse happened to come first.
+     */
+    suspend fun loadLots(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        if (!force && lotsLoaded && System.currentTimeMillis() - lotsFetchedAt < lotsTtlMs) return@withContext true
+        runCatching {
+            val req = Request.Builder().url("$invUrl?t=${System.currentTimeMillis()}").get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw RuntimeException("inventory ${resp.code}")
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val arr = root.optJSONArray("data") ?: throw RuntimeException("no data")
+                val merged = LinkedHashMap<String, BatchCode>()
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    val code = r.optString("code").trim()
+                    val batch = r.optString("batch").trim()
+                    val qty = r.optDouble("qty", 0.0)
+                    if (code.isEmpty() || batch.isEmpty() || qty <= 0.0) continue
+                    val key = "$code|$batch"
+                    val cur = merged[key]
+                    val mfg = isoDate(r.optString("mfg"))
+                    val exp = isoDate(r.optString("exp"))
+                    merged[key] = if (cur == null) {
+                        BatchCode(code, batch, mfg, exp, qty, r.optString("unit").trim())
+                    } else {
+                        cur.copy(
+                            receivedAt = listOf(cur.receivedAt, mfg).filter { it.isNotEmpty() }.minOrNull().orEmpty(),
+                            expiry = listOf(cur.expiry, exp).filter { it.isNotEmpty() }.minOrNull().orEmpty(),
+                            availableQty = cur.availableQty + qty,
+                        )
+                    }
+                }
+                lots.clear(); lots.addAll(merged.values)
+                lotsSyncedAt = root.optString("syncedAt").takeIf { it.isNotBlank() && it != "null" }
+                lotsLoaded = true
+                lotsFetchedAt = System.currentTimeMillis()
+                true
+            }
+        }.getOrElse { false }
+    }
+
     suspend fun productCategories(): Map<String, String> = withContext(Dispatchers.IO) {
         val cached = pmCategories
         if (cached != null && System.currentTimeMillis() - pmFetchedAt < 600_000L) return@withContext cached

@@ -60,7 +60,7 @@ class DutyApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        stockRepository = com.nutriobox.dutyallocation.data.stock.StockRepository()
+        stockRepository = com.nutriobox.dutyallocation.data.stock.StockRepository(applicationContext)
         pmrRepository = com.nutriobox.dutyallocation.data.pmr.PmrRepository()
         val db = Room.databaseBuilder(this, AppDatabase::class.java, "duty.db")
             .fallbackToDestructiveMigration()

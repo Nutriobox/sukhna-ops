@@ -39,6 +39,9 @@ import androidx.compose.ui.unit.dp
 import com.nutriobox.dutyallocation.data.stock.StockRepository
 import com.nutriobox.dutyallocation.data.stock.ValidationConfig
 import com.nutriobox.dutyallocation.ui.theme.Danger
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -46,7 +49,12 @@ fun ValidationSettingsScreen(repo: StockRepository, isAdmin: Boolean, onBack: ()
     val saved by repo.config.collectAsState()
     var cfg by remember(saved) { mutableStateOf(saved) }
     var dirty by remember { mutableStateOf(false) }
-    fun patch(n: ValidationConfig) { cfg = n; dirty = true }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun patch(n: ValidationConfig) { cfg = n; dirty = true; note = null }
+    // Show the rules every handset is currently on, not just this device's stale copy.
+    LaunchedEffect(Unit) { busy = true; repo.loadSharedConfig(); busy = false }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -94,8 +102,24 @@ fun ValidationSettingsScreen(repo: StockRepository, isAdmin: Boolean, onBack: ()
                 Text("⚠︎ Master switch is OFF — no validations are enforced.", color = Danger, style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.height(20.dp))
-            Button(onClick = { repo.setConfig(cfg); dirty = false }, enabled = dirty, modifier = Modifier.fillMaxWidth()) {
-                Text(if (dirty) "Save changes" else "Saved")
+            Button(
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        val ok = repo.saveSharedConfig(cfg, by = "master-app")
+                        busy = false; dirty = false
+                        note = if (ok) "Saved for every device."
+                               else "Saved on this device only — the server could not be reached, so other handsets keep the old rules."
+                    }
+                },
+                enabled = dirty && !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (busy) "Saving…" else if (dirty) "Save changes" else "Saved")
+            }
+            note?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

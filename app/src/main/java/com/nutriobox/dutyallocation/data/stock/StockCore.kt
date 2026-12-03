@@ -75,9 +75,37 @@ object StockCore {
         return n.contains("WIP") || c.startsWith("WP") || c.startsWith("FG") || c.startsWith("WN")
     }
 
-    /** The real issuable (raw/packaging) lines of a PMR — everything except WIP / finished-good output. */
+    /**
+     * A scanned label. The printed codes carry three parts joined by "_":
+     * material code, batch code, quantity — e.g. "SF0050_SD0015/03122601_200".
+     * A bare batch code is still accepted, so older labels keep working.
+     */
+    data class ScannedLabel(val materialCode: String, val batchCode: String, val qty: Double?)
+
+    fun parseLabel(raw: String): ScannedLabel {
+        val t = raw.trim().uppercase()
+        val parts = t.split("_")
+        if (parts.size >= 3) {
+            val qty = parts.last().toDoubleOrNull()
+            // The batch is everything between the code and the trailing quantity (it may hold "_").
+            val batch = parts.subList(1, if (qty != null) parts.size - 1 else parts.size).joinToString("_")
+            if (batch.isNotBlank()) return ScannedLabel(parts[0], batch, qty)
+        }
+        return ScannedLabel("", t, null)
+    }
+
+    /** Water comes from the tap, not from a store: it is on the BOM but is never issued against a
+     *  challan, so it never belongs in the issue table. Matches "Water", "Water.", "RO Water",
+     *  "Chilled Water" — but not "Watermelon", which merely starts with the word. */
+    fun isWaterLine(item: StockPmrItem): Boolean {
+        val n = item.materialName.uppercase().filter { it.isLetter() }
+        return n == "WATER" || n.endsWith("WATER")
+    }
+
+    /** The real issuable (raw/packaging) lines of a PMR — everything except WIP / finished-good
+     *  output and water. */
     fun issuableItems(items: List<StockPmrItem>): List<StockPmrItem> =
-        items.filter { !isOutputLine(it) }
+        items.filter { !isOutputLine(it) && !isWaterLine(it) }
 
     /** Submitted = every issuable line is fully issued (pending 0). Pending = anything still owed. */
     fun pmrIsSubmitted(items: List<StockPmrItem>): Boolean {
