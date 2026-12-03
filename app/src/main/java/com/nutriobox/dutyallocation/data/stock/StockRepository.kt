@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -73,6 +75,69 @@ class StockRepository {
     suspend fun productionRows(date: String): List<ProductionRow> = withContext(Dispatchers.IO) {
         val rows = loadPfRows(force = false) ?: return@withContext emptyList()
         ProductionFlow.transform(rows, date)
+    }
+
+    // ---- PACT Product Master (pm feed): product code → Inventory Category ----
+    private val pmUrl = "https://opsdashboard.sukhnafoods.com/api/costing/pm"
+    private var pmCategories: Map<String, String>? = null
+    private var pmFetchedAt = 0L
+
+    /** Product code → Inventory Category ("Raw Material", "Finished Goods", …; "-" when unset). Cached 10 min. */
+    suspend fun productCategories(): Map<String, String> = withContext(Dispatchers.IO) {
+        val cached = pmCategories
+        if (cached != null && System.currentTimeMillis() - pmFetchedAt < 600_000L) return@withContext cached
+        runCatching {
+            val req = Request.Builder().url("$pmUrl?t=${System.currentTimeMillis()}").get().build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw RuntimeException("pm ${resp.code}")
+                val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data")
+                    ?: return@use emptyMap<String, String>()
+                var codeCol = 0
+                var catCol = 8
+                data.optJSONArray(0)?.let { header ->
+                    for (i in 0 until header.length()) when (header.optString(i).trim()) {
+                        "Product Code" -> codeCol = i
+                        "Inventory Category" -> catCol = i
+                    }
+                }
+                val map = HashMap<String, String>()
+                for (i in 1 until data.length()) {
+                    val row = data.optJSONArray(i) ?: continue
+                    val code = row.optString(codeCol).trim()
+                    if (code.isEmpty()) continue
+                    val cat = row.optString(catCol).trim()
+                    map[code] = if (cat.isEmpty() || cat == "null") "-" else cat
+                }
+                pmCategories = map; pmFetchedAt = System.currentTimeMillis(); map
+            }
+        }.getOrNull() ?: cached ?: emptyMap()
+    }
+
+    /**
+     * Queue a posted Stock Issue challan for the PACT worker (POST /api/stock-issue-inbox).
+     * Only queues — nothing is written to PACT here. Returns an error message, or null on success.
+     */
+    suspend fun queueStockIssueToPact(
+        date: String, pmrNo: String, jobName: String, bomName: String, itemGroup: String,
+        createdBy: String, lines: List<Triple<String, String, Pair<String, Double>>>,
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val arr = org.json.JSONArray()
+            lines.forEach { (code, name, bq) ->
+                arr.put(JSONObject().put("materialCode", code).put("materialName", name)
+                    .put("batchCode", bq.first).put("qty", bq.second))
+            }
+            val body = JSONObject()
+                .put("issueDate", date).put("pmrNo", pmrNo).put("jobName", jobName)
+                .put("bomName", bomName).put("itemGroup", itemGroup).put("createdBy", createdBy)
+                .put("lines", arr)
+            val req = Request.Builder().url("https://opsdashboard.sukhnafoods.com/api/stock-issue-inbox")
+                .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            http.newCall(req).execute().use { resp ->
+                val ok = JSONObject(resp.body?.string().orEmpty()).optBoolean("ok", false)
+                if (!resp.isSuccessful || !ok) "Queue failed (${resp.code})" else null
+            }
+        }.getOrElse { "Queue failed: ${it.message}" }
     }
 
     /** PMRs already fully issued (pending = 0) for a production date. */

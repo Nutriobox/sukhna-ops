@@ -57,16 +57,27 @@ object StockCore {
     fun canPostIssue(views: List<IssueLineView>): Boolean =
         views.isNotEmpty() && views.all { it.pendingQty <= 0 }
 
-    /** A WIP / finished-good OUTPUT line (code WP…/FG…) — produced, not issued, so never shown
-     *  in the issue table and never counted toward a PMR's pending quantity. */
-    fun isOutputLine(materialCode: String): Boolean {
-        val c = materialCode.trim().uppercase()
-        return c.startsWith("WP") || c.startsWith("FG")
+    /**
+     * PACT Item Group for a product, derived from its product-master Inventory Category.
+     * ASSUMED mapping — confirm and edit here. Anything unset ("-") falls back to Dry Store.
+     */
+    fun itemGroupFor(category: String?): String = when (category?.trim()) {
+        "Finished Goods" -> "Cold Store"
+        else -> "Dry Store"
     }
 
-    /** The real issuable (raw/packaging) lines of a PMR — everything except the output line(s). */
+    /** A WIP / finished-good OUTPUT line (code WP…/FG…) — produced, not issued, so never shown
+     *  in the issue table and never counted toward a PMR's pending quantity. */
+    fun isOutputLine(item: StockPmrItem): Boolean {
+        val c = item.materialCode.trim().uppercase()
+        val n = item.materialName.uppercase()
+        // WIP is identified by name (its codes are numeric or WN…), plus any WP/FG/WN prefix.
+        return n.contains("WIP") || c.startsWith("WP") || c.startsWith("FG") || c.startsWith("WN")
+    }
+
+    /** The real issuable (raw/packaging) lines of a PMR — everything except WIP / finished-good output. */
     fun issuableItems(items: List<StockPmrItem>): List<StockPmrItem> =
-        items.filter { !isOutputLine(it.materialCode) }
+        items.filter { !isOutputLine(it) }
 
     /** Submitted = every issuable line is fully issued (pending 0). Pending = anything still owed. */
     fun pmrIsSubmitted(items: List<StockPmrItem>): Boolean {

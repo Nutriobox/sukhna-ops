@@ -2,6 +2,7 @@ package com.nutriobox.dutyallocation.ui.stock
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -100,6 +103,10 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     var scanText by remember { mutableStateOf("") }
     var manualFocused by remember { mutableStateOf(false) }
 
+    // Product master categories (PACT) — drive each item's category and the PMR's Item Group.
+    var categories by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(Unit) { categories = repo.productCategories() }
+
     LaunchedEffect(date, submittedMode) {
         loading = true; sel = null; selProduct = null
         pmrs = if (submittedMode) repo.submittedPmrs(date) else repo.pendingPmrs(date)
@@ -118,8 +125,9 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     val views = sel?.let { s ->
         StockCore.reorderIssueLines(StockCore.issueLineViews(StockCore.issuableItems(s.items), scans.toList()))
     } ?: emptyList()
-    // Hide rows with nothing scanned/issued yet (Scan = 0). WIP/FG output lines never appear here.
-    val visibleViews = views.filter { it.scannedQty > 0 }
+    // Show rows that were scanned/issued, plus rows still owed (pending > 0) so they can be scanned.
+    // WIP/FG output lines never appear here.
+    val visibleViews = views.filter { it.scannedQty > 0 || it.pendingQty > 0 }
 
     // Pending owed for one material on one PMR (requested − already issued − scanned in app).
     fun pendingOf(p: StockPmr, mat: String): Double {
@@ -128,20 +136,26 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
         return maxOf(0.0, item.pmrQty - item.issuedQty - scanned)
     }
 
-    // Barcode-gun / typed path. Finds the lot, picks the batch of this product that still needs
-    // the material, runs validations, and registers the pending quantity automatically.
+    // Batches of the open product, in order (Batch 1, 2, 3 …).
+    val productBatches = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
+    fun batchDone(p: StockPmr): Boolean = StockCore.issuableItems(p.items).all { pendingOf(p, it.materialCode) <= 0 }
+    // Chronological rule: only the first batch that still has something owed can take scans.
+    val activeBatch: StockPmr? = productBatches.firstOrNull { !batchDone(it) }
+
+    // Barcode-gun / typed path. Scans only into the active batch, in order. Batch 2 can't take a
+    // scan until Batch 1 is fully issued.
     fun registerScanned(raw: String) {
         val norm = raw.trim().uppercase()
         if (norm.isEmpty()) return
         val lot = repo.lotByCode(norm)
         if (lot == null) { error = "Batch \"$raw\" is not a stock lot."; return }
         val mat = lot.materialCode
-        val siblings = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
-        val ordered = listOfNotNull(sel) + siblings.filter { keyOf(it) != selKey }
-        val target = ordered.firstOrNull { p ->
-            StockCore.issuableItems(p.items).any { it.materialCode == mat } && pendingOf(p, mat) > 0
+        val target = activeBatch
+        if (target == null) { error = "All batches of this product are already issued."; return }
+        if (pendingOf(target, mat) <= 0) {
+            error = "${lot.materialCode} is not owed on Batch ${target.batchNo}. Finish Batch ${target.batchNo} first, in order."
+            return
         }
-        if (target == null) { error = "Nothing pending for ${lot.materialCode} on this product."; return }
         val list = scanMap.getOrPut(keyOf(target)) { mutableStateListOf() }
         val check = StockCore.validateIssueScan(lot, repo.batchCodesFor(mat), mat, today, config, list.toList())
         if (!check.ok) { error = check.reason; return }
@@ -149,6 +163,10 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
         if (keyOf(target) != selKey) sel = target
         scanText = ""
     }
+
+    // Swipe the table left/right to move to the next / previous batch tab.
+    val batchesNow = rememberUpdatedState(productBatches)
+    val selNow = rememberUpdatedState(sel)
 
     fun onPost() {
         val s = sel ?: return
@@ -164,7 +182,18 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
             date = s.productionDate, pmrNo = s.pmrNo, lines = byBatch.values.toList(), createdBy = operator,
         )
         result = entry.challanNo
-        scope.launch { pmrs = repo.pendingPmrs(date) }
+        // Queue the voucher for the PACT worker (queue only — nothing is written to PACT here).
+        val group = StockCore.issuableItems(s.items).groupingBy { StockCore.itemGroupFor(categories[it.materialCode]) }
+            .eachCount().maxByOrNull { it.value }?.key ?: "Dry Store"
+        val queued = byBatch.values.map { Triple(it.materialCode ?: "", it.materialName ?: "", Pair(it.batchCode, it.qty)) }
+        scope.launch {
+            val err = repo.queueStockIssueToPact(
+                date = s.productionDate, pmrNo = s.pmrNo, jobName = s.jobName, bomName = s.bomName,
+                itemGroup = group, createdBy = operator, lines = queued,
+            )
+            if (err != null) error = "Posted locally, but $err — the challan is saved on this phone."
+            pmrs = repo.pendingPmrs(date)
+        }
     }
 
     if (error != null) {
@@ -175,8 +204,6 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
             text = { Text(error!!) },
         )
     }
-
-    val productBatches = pmrs.filter { it.bomName == selProduct }.sortedBy { it.batchNo }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -238,9 +265,18 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                 else -> {
                     ValidationChip(rules)
                     Spacer(Modifier.height(6.dp))
+                    // Grand total across every batch of this product, shown at the end of the batch row.
+                    // It is the OUTPUT (WIP / finished-good) line — what the batches produce. The issuable
+                    // raw lines are different materials in different UOMs, so those can't be summed.
+                    val outLines = productBatches.flatMap { it.items }.filter { StockCore.isOutputLine(it) }
+                    val outTotal = outLines.sumOf { it.pmrQty }
+                    val outUom = outLines.map { it.uom.trim() }.filter { it.isNotEmpty() }.distinct().singleOrNull().orEmpty()
                     // Batch tabs across the top, left → right.
                     if (productBatches.size > 1) {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             productBatches.forEach { p ->
                                 FilterChip(
                                     selected = keyOf(p) == selKey,
@@ -249,8 +285,22 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                                     modifier = Modifier.padding(end = 8.dp),
                                 )
                             }
+                            if (outTotal > 0) {
+                                Text(
+                                    "Total ${fmtQty(outTotal)}" + (if (outUom.isNotEmpty()) " $outUom" else ""),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp, end = 4.dp),
+                                )
+                            }
                         }
                     }
+                    // PMR Item Group = the group most of its issuable items fall in (from product master).
+                    val groupCounts = StockCore.issuableItems(sel!!.items)
+                        .groupingBy { StockCore.itemGroupFor(categories[it.materialCode]) }.eachCount()
+                    val pmrGroup = groupCounts.maxByOrNull { it.value }?.key ?: "—"
+                    Text("Item Group: $pmrGroup", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
                     HeaderRow()
                     // Keep the hidden barcode sink focused so a gun registers without tapping anything.
                     if (!submittedMode) {
@@ -280,7 +330,25 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                             }
                         )
                     }
-                    LazyColumn(Modifier.weight(1f)) {
+                    LazyColumn(
+                        Modifier.weight(1f).pointerInput(productBatches.size) {
+                            var total = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { total = 0f },
+                                onDragEnd = {
+                                    val list = batchesNow.value
+                                    val cur = list.indexOfFirst { keyOf(it) == (selNow.value?.let { keyOf(it) } ?: "") }
+                                    val next = when {
+                                        total < -100f -> cur + 1
+                                        total > 100f -> cur - 1
+                                        else -> cur
+                                    }
+                                    if (cur >= 0 && next in list.indices && next != cur) { sel = list[next]; scanText = "" }
+                                },
+                                onHorizontalDrag = { _, dragAmount -> total += dragAmount },
+                            )
+                        }
+                    ) {
                         items(visibleViews) { v ->
                             val all = repo.batchCodesFor(v.materialCode)
                             val usable = StockCore.issuableBatches(all, v.materialCode, today, config)
@@ -293,6 +361,10 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                                 ) {
                                     Column(Modifier.weight(1f)) {
                                         Text(v.materialName, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "${categories[v.materialCode] ?: "…"} · ${StockCore.itemGroupFor(categories[v.materialCode])}",
+                                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                         Text("${usable.size} issuable" + (if (blocked.isNotEmpty()) " · ${blocked.size} blocked" else "") + (if (isOpen) " ▾" else " ▸"),
                                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -331,9 +403,10 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                             Spacer(Modifier.width(8.dp))
                             OutlinedButton(onClick = { registerScanned(scanText) }) { Text("Add") }
                         }
-                        val canPost = StockCore.canPostIssue(visibleViews)
+                        // Post only when EVERY raw line is fully issued, not just the visible ones.
+                        val canPost = StockCore.canPostIssue(views)
                         Button(onClick = { onPost() }, enabled = canPost, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                            Text(if (canPost) "Post → Challan" else "Pending ${visibleViews.count { it.pendingQty > 0 }}")
+                            Text(if (canPost) "Post → Challan" else "Pending ${views.count { it.pendingQty > 0 }}")
                         }
                     }
                 }
