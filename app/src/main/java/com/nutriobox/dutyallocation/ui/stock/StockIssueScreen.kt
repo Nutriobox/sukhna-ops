@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -105,6 +106,9 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     var manualFocused by remember { mutableStateOf(false) }
     // The batch row's last tab: all batches of the open product in one table (read-only).
     var totalTab by remember { mutableStateOf(false) }
+    // What the PACT queue is doing after a Post: "" = idle, otherwise a line to show the operator.
+    var queueMsg by remember { mutableStateOf("") }
+    var queueBusy by remember { mutableStateOf(false) }
 
     // Product master categories (PACT) — drive each item's category and the PMR's Item Group.
     var categories by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -133,8 +137,12 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     val batchMap = remember(sel) {
         sel?.let { s -> StockCore.issuableItems(s.items).map { it.materialCode }.distinct().associateWith { repo.batchCodesFor(it) } } ?: emptyMap()
     }
+    // Lines already issued on an earlier challan from this device count as issued: the PMR feed
+    // only learns of them once PACT has processed the queue.
+    fun withPosted(p: StockPmr) = StockCore.issuableItems(p.items)
+        .map { it.copy(issuedQty = it.issuedQty + repo.postedQty(p.pmrNo, it.materialCode)) }
     val views = sel?.let { s ->
-        StockCore.reorderIssueLines(StockCore.issueLineViews(StockCore.issuableItems(s.items), scans.toList()))
+        StockCore.reorderIssueLines(StockCore.issueLineViews(withPosted(s), scans.toList()))
     } ?: emptyList()
     // (visibleViews is built further down — it depends on the batches of the open product.)
 
@@ -142,7 +150,7 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     fun pendingOf(p: StockPmr, mat: String): Double {
         val item = StockCore.issuableItems(p.items).firstOrNull { it.materialCode == mat } ?: return 0.0
         val scanned = scanMap[keyOf(p)]?.filter { it.materialCode == mat }?.sumOf { it.qty } ?: 0.0
-        return maxOf(0.0, item.pmrQty - item.issuedQty - scanned)
+        return maxOf(0.0, item.pmrQty - item.issuedQty - repo.postedQty(p.pmrNo, mat) - scanned)
     }
 
     // Batches of the open product, in order (Batch 1, 2, 3 …).
@@ -153,7 +161,7 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     // summed across the batches. It is a read-only summary — scanning and posting stay per batch,
     // because each batch is its own PMR and its own challan.
     val totalViews = if (!totalTab) emptyList() else {
-        val merged = productBatches.flatMap { StockCore.issuableItems(it.items) }
+        val merged = productBatches.flatMap { withPosted(it) }
             .groupBy { it.materialCode }
             .map { (_, g) -> g.first().copy(pmrQty = g.sumOf { it.pmrQty }, issuedQty = g.sumOf { it.issuedQty }) }
         val allScans = productBatches.flatMap { scanMap[keyOf(it)]?.toList() ?: emptyList() }
@@ -230,11 +238,15 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
         val group = StockCore.issuableItems(s.items).groupingBy { StockCore.itemGroupFor(categories[it.materialCode]) }
             .eachCount().maxByOrNull { it.value }?.key ?: "Dry Store"
         val queued = byBatch.values.map { Triple(it.materialCode ?: "", it.materialName ?: "", Pair(it.batchCode, it.qty)) }
+        queueBusy = true; queueMsg = "Sending to the PACT queue…"
         scope.launch {
             val err = repo.queueStockIssueToPact(
                 date = s.productionDate, pmrNo = s.pmrNo, jobName = s.jobName, bomName = s.bomName,
                 itemGroup = group, createdBy = operator, lines = queued,
             )
+            queueBusy = false
+            queueMsg = if (err == null) "✓ Queued for PACT — ${queued.size} line(s) will post when the worker runs."
+                       else "✗ NOT queued: $err. The challan is saved on this phone only."
             if (err != null) error = "Posted locally, but $err — the challan is saved on this phone."
             pmrs = repo.pendingPmrs(date)
         }
@@ -274,10 +286,20 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             when {
-                result != null -> ResultSticker("STOCK ISSUE · CHALLAN", result!!, sel!!.bomName, "${sel!!.pmrNo} · Batch ${sel!!.batchNo}",
+                result != null -> Column {
+                    if (queueBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                    if (queueMsg.isNotEmpty()) Text(
+                        queueMsg,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (queueMsg.startsWith("✗")) PendingRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    ResultSticker("STOCK ISSUE · CHALLAN", result!!, sel!!.bomName, "${sel!!.pmrNo} · Batch ${sel!!.batchNo}",
                     scans.map { "${it.batchCode} — ${fmtQty(it.qty)}" }) {
                     scans.clear(); sel = null; selProduct = null; result = null; totalTab = false
+                    queueMsg = ""
                     scope.launch { pmrs = repo.pendingPmrs(date) }
+                    }
                 }
                 sel == null -> {
                     ValidationChip(rules); Spacer(Modifier.height(8.dp))
@@ -497,9 +519,18 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                         }
                         // Post only when EVERY raw line is fully issued, not just the visible ones.
                         if (!totalTab) {
-                            val canPost = StockCore.canPostIssue(views)
-                            Button(onClick = { onPost() }, enabled = canPost, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                                Text(if (canPost) "Post → Challan" else "Pending ${views.count { it.pendingQty > 0 }}")
+                            // Post what has been scanned: a batch can go out over several challans, and
+                            // what is still owed stays owed for the next one.
+                            val lines = scans.map { it.materialCode }.distinct().size
+                            val left = views.count { it.pendingQty > 0 }
+                            Button(onClick = { onPost() }, enabled = lines > 0, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                                Text(
+                                    when {
+                                        lines == 0 -> "Scan an item to post"
+                                        left == 0 -> "Post → Challan ($lines line${if (lines == 1) "" else "s"})"
+                                        else -> "Post $lines scanned · $left still owed"
+                                    }
+                                )
                             }
                         } else {
                             val left = productBatches.count { b -> StockCore.issuableItems(b.items).any { pendingOf(b, it.materialCode) > 0 } }

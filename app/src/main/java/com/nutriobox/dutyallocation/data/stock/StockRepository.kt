@@ -320,6 +320,19 @@ class StockRepository(private val appContext: android.content.Context? = null) {
         return wip.filter { "${it.bomCode}:${it.batchNo}" !in done }
     }
 
+    /**
+     * How much of a material this PMR has ALREADY gone out on a challan from this device.
+     * Partial posting makes this essential: the PMR feed only learns of an issue once PACT has
+     * processed it, so without this the same lines would look owed again and be issued twice.
+     */
+    fun postedQty(pmrNo: String?, materialCode: String): Double {
+        if (pmrNo == null) return 0.0
+        return entries.filter { it.kind == StockEntryKind.ISSUE && it.pmrNo == pmrNo }
+            .flatMap { it.lines }
+            .filter { it.materialCode == materialCode }
+            .sumOf { it.qty }
+    }
+
     fun reportFor(date: String): List<StockEntry> = entries.filter { it.date == date }
 
     fun reportDates(): List<String> = entries.map { it.date }.distinct().sortedDescending()
@@ -343,7 +356,11 @@ class StockRepository(private val appContext: android.content.Context? = null) {
             bomCode = bomCode, batchNo = batchNo, pmrNo = pmrNo, lines = lines,
             idealWipQty = idealWipQty, punchedQty = punchedQty, createdBy = createdBy,
         )
-        entries.removeAll { it.kind == kind && it.bomCode == bomCode && it.batchNo == batchNo }
+        // A batch may be issued over SEVERAL challans (issue what is scanned, come back for the rest),
+        // so ISSUE entries accumulate. WIP is a single punch per batch and still replaces.
+        if (kind != StockEntryKind.ISSUE) {
+            entries.removeAll { it.kind == kind && it.bomCode == bomCode && it.batchNo == batchNo }
+        }
         entries.add(entry)
         // Decrement issued lot quantities.
         for (l in lines) {
