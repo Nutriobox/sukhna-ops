@@ -243,6 +243,7 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
             val err = repo.queueStockIssueToPact(
                 date = s.productionDate, pmrNo = s.pmrNo, jobName = s.jobName, bomName = s.bomName,
                 itemGroup = group, createdBy = operator, lines = queued,
+                trackTitle = "${s.pmrNo} · Batch ${s.batchNo}",
             )
             queueBusy = false
             queueMsg = if (err == null) "✓ Queued for PACT — ${queued.size} line(s) will post when the worker runs."

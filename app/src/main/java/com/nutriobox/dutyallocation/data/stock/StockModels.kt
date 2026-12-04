@@ -34,6 +34,8 @@ data class BatchCode(
     val expiry: String,       // yyyy-MM-dd
     val availableQty: Double,
     val uom: String,
+    /** The store holding most of this batch (PACT issues from one warehouse per line). */
+    val warehouse: String = "",
 )
 
 data class ScanEntry(

@@ -216,6 +216,7 @@ class StockRepository(private val appContext: android.content.Context? = null) {
                 val root = JSONObject(resp.body?.string().orEmpty())
                 val arr = root.optJSONArray("data") ?: throw RuntimeException("no data")
                 val merged = LinkedHashMap<String, BatchCode>()
+                val byStore = HashMap<String, HashMap<String, Double>>()   // lot -> warehouse -> qty
                 for (i in 0 until arr.length()) {
                     val r = arr.optJSONObject(i) ?: continue
                     val code = r.optString("code").trim()
@@ -224,15 +225,20 @@ class StockRepository(private val appContext: android.content.Context? = null) {
                     if (code.isEmpty() || batch.isEmpty() || qty <= 0.0) continue
                     val key = "$code|$batch"
                     val cur = merged[key]
+                    val wh = r.optString("warehouse").trim().takeUnless { it.isEmpty() || it == "-" || it == "null" }.orEmpty()
+                    val stores = byStore.getOrPut(key) { HashMap() }
+                    if (wh.isNotEmpty()) stores[wh] = (stores[wh] ?: 0.0) + qty
+                    val mainStore = stores.maxByOrNull { it.value }?.key.orEmpty()
                     val mfg = isoDate(r.optString("mfg"))
                     val exp = isoDate(r.optString("exp"))
                     merged[key] = if (cur == null) {
-                        BatchCode(code, batch, mfg, exp, qty, r.optString("unit").trim())
+                        BatchCode(code, batch, mfg, exp, qty, r.optString("unit").trim(), mainStore)
                     } else {
                         cur.copy(
                             receivedAt = listOf(cur.receivedAt, mfg).filter { it.isNotEmpty() }.minOrNull().orEmpty(),
                             expiry = listOf(cur.expiry, exp).filter { it.isNotEmpty() }.minOrNull().orEmpty(),
                             availableQty = cur.availableQty + qty,
+                            warehouse = mainStore,
                         )
                     }
                 }
@@ -282,12 +288,17 @@ class StockRepository(private val appContext: android.content.Context? = null) {
     suspend fun queueStockIssueToPact(
         date: String, pmrNo: String, jobName: String, bomName: String, itemGroup: String,
         createdBy: String, lines: List<Triple<String, String, Pair<String, Double>>>,
+        trackTitle: String? = null,
     ): String? = withContext(Dispatchers.IO) {
         runCatching {
             val arr = org.json.JSONArray()
             lines.forEach { (code, name, bq) ->
+                // The store that holds the scanned batch: the PACT robot switches the line's
+                // Warehouse to it when it differs from the PMR's (e.g. De-Canting Area vs Dry Store).
+                val store = lots.firstOrNull { it.materialCode.equals(code, true) && it.batchCode.equals(bq.first, true) }?.warehouse.orEmpty()
                 arr.put(JSONObject().put("materialCode", code).put("materialName", name)
-                    .put("batchCode", bq.first).put("qty", bq.second))
+                    .put("batchCode", bq.first).put("qty", bq.second)
+                    .apply { if (store.isNotEmpty()) put("warehouse", store) })
             }
             // One key per CHALLAN, not per PMR+day: without it the server keyed on "PMR#date",
             // so a second (partial / other item group) challan for the same PMR that day was
@@ -306,7 +317,10 @@ class StockRepository(private val appContext: android.content.Context? = null) {
             val req = Request.Builder().url("https://opsdashboard.sukhnafoods.com/api/stock-issue-inbox")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
             http.newCall(req).execute().use { resp ->
-                val ok = JSONObject(resp.body?.string().orEmpty()).optBoolean("ok", false)
+                val res = JSONObject(resp.body?.string().orEmpty())
+                val ok = res.optBoolean("ok", false)
+                if (ok && resp.isSuccessful && trackTitle != null && res.optLong("id", 0L) > 0L)
+                    PactJobTracker.track(res.optLong("id"), trackTitle)
                 if (!resp.isSuccessful || !ok) "Queue failed (${resp.code})" else null
             }
         }.getOrElse { "Queue failed: ${it.message}" }
