@@ -289,10 +289,20 @@ class StockRepository(private val appContext: android.content.Context? = null) {
                 arr.put(JSONObject().put("materialCode", code).put("materialName", name)
                     .put("batchCode", bq.first).put("qty", bq.second))
             }
+            // One key per CHALLAN, not per PMR+day: without it the server keyed on "PMR#date",
+            // so a second (partial / other item group) challan for the same PMR that day was
+            // treated as a duplicate and never reached PACT. Built from the challan's content,
+            // so a retry of the same challan after a network drop still dedupes.
+            val canon = lines.map { (code, _, bq) -> "${code.trim().uppercase()}|${bq.first.trim().uppercase()}|${"%.3f".format(java.util.Locale.ROOT, bq.second)}" }
+                .sorted().joinToString(";")
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("$pmrNo#$date#$itemGroup#$canon".toByteArray())
+                .joinToString("") { "%02x".format(it) }.take(16)
             val body = JSONObject()
                 .put("issueDate", date).put("pmrNo", pmrNo).put("jobName", jobName)
                 .put("bomName", bomName).put("itemGroup", itemGroup).put("createdBy", createdBy)
                 .put("lines", arr)
+                .put("dedupeKey", "$pmrNo#$date#$itemGroup#$digest")
             val req = Request.Builder().url("https://opsdashboard.sukhnafoods.com/api/stock-issue-inbox")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
             http.newCall(req).execute().use { resp ->
