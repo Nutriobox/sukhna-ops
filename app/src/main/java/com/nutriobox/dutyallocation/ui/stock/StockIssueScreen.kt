@@ -80,8 +80,8 @@ import kotlinx.coroutines.launch
 
 /**
  * Stock Issue list / table.
- *  - [submittedMode] = false → "Pending PMR": PMRs still owed raw material; scan to issue; Post → Challan.
- *  - [submittedMode] = true  → "Submitted PMR": PMRs already fully issued (pending 0); view only.
+ *  - [submittedMode] = false → "Pending Stock Issue": PMRs still owed raw material; scan to issue; Post → Challan.
+ *  - [submittedMode] = true  → "Submitted Stock Issue": PMRs already fully issued (pending 0); view only.
  *
  * Flow: product card (batches clubbed) → table with a batch-tab row across the top → scan.
  * A barcode scan lands on whichever batch of the product still needs that material.
@@ -274,7 +274,7 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                             if (totalTab) "All ${productBatches.size} batches" else "${s.pmrNo} · Batch ${s.batchNo}",
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    } else Text(if (submittedMode) "Submitted PMRs" else "Pending PMRs")
+                    } else Text(if (submittedMode) "Submitted Stock Issue" else "Pending Stock Issue")
                 },
                 navigationIcon = {
                     IconButton(onClick = {
@@ -416,10 +416,49 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                             },
                         ) { Text(if (lotsBusy) "Syncing…" else "Sync", maxLines = 1) }
                     }
+                    // Scan bar at the TOP of the table (operator ask, 2026-12-05). Scanning works on a
+                    // batch tab AND on Total; only Post (at the bottom) stays per batch.
+                    if (!submittedMode) {
+                        val scanFocus = remember { FocusRequester() }
+                        val keyboard = LocalSoftwareKeyboardController.current
+                        // Park focus in the scan box whenever the screen settles, so a scan registers
+                        // without anyone tapping anything. The soft keyboard does NOT open for that
+                        // (showKeyboardOnFocus = false); tapping the box opens it to type a code by hand.
+                        LaunchedEffect(sel, totalTab, error, submittedMode) {
+                            if (error == null) { runCatching { scanFocus.requestFocus() }; keyboard?.hide() }
+                        }
+                        // A wedge commits the whole barcode in one go. Once the box stops changing,
+                        // run the validations and add it — no Add press, no Enter suffix needed.
+                        LaunchedEffect(scanText) {
+                            val code = scanText.trim()
+                            if (code.length >= 6 && error == null) {
+                                kotlinx.coroutines.delay(300)
+                                if (scanText.trim() == code) registerScanned(code)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = scanText,
+                                onValueChange = { v ->
+                                    // Wedges that end the barcode with a newline submit it straight away.
+                                    if (v.endsWith("\n") || v.endsWith("\r")) registerScanned(v.trim()) else scanText = v
+                                },
+                                modifier = Modifier.weight(1f).focusRequester(scanFocus).onFocusChanged { manualFocused = it.isFocused }, singleLine = true,
+                                label = { Text("Scan or type batch code") },
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters,
+                                    showKeyboardOnFocus = false,
+                                ),
+                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { registerScanned(scanText) }),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { registerScanned(scanText) }) { Text("Add") }
+                        }
+                    }
                     HeaderRow()
                     // NOTE: there is deliberately no hidden key-event sink here. The Honeywell wedge
                     // injects the barcode as TEXT into the focused input (InputConnection), not as key
-                    // events, so only a real text field can receive it — see the scan box below, which
+                    // events, so only a real text field can receive it — see the scan box above, which
                     // is kept focused with the soft keyboard hidden.
                     LazyColumn(
                         Modifier.weight(1f).pointerInput(productBatches.size) {
@@ -461,6 +500,7 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                                         Text("${usable.size} issuable" + (if (blocked.isNotEmpty()) " · ${blocked.size} blocked" else "") + (if (isOpen) " ▾" else " ▸"),
                                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
+                                    UomCell(v.uom)
                                     NumCell(fmtQty(v.pmrQty))
                                     NumCell(fmtQty(v.scannedQty), if (v.scannedQty > 0) Fresh else MaterialTheme.colorScheme.onSurfaceVariant)
                                     NumCell(fmtQty(v.pendingQty), if (v.pendingQty < 0) ExcessAmber else if (v.pendingQty <= 0.0) Fresh else PendingRed, bold = true)
@@ -487,37 +527,6 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                     // Scanning works on a batch tab AND on Total. Only Post stays per batch,
                     // because each batch is its own PMR and its own challan.
                     if (!submittedMode) {
-                        val scanFocus = remember { FocusRequester() }
-                        val keyboard = LocalSoftwareKeyboardController.current
-                        // Park focus in the scan box whenever the screen settles, so a scan registers
-                        // without anyone tapping anything, and keep the soft keyboard out of the way.
-                        LaunchedEffect(sel, totalTab, error, submittedMode) {
-                            if (error == null) { runCatching { scanFocus.requestFocus() }; keyboard?.hide() }
-                        }
-                        // A wedge commits the whole barcode in one go. Once the box stops changing,
-                        // run the validations and add it — no Add press, no Enter suffix needed.
-                        LaunchedEffect(scanText) {
-                            val code = scanText.trim()
-                            if (code.length >= 6 && error == null) {
-                                kotlinx.coroutines.delay(300)
-                                if (scanText.trim() == code) registerScanned(code)
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = scanText,
-                                onValueChange = { v ->
-                                    // Wedges that end the barcode with a newline submit it straight away.
-                                    if (v.endsWith("\n") || v.endsWith("\r")) registerScanned(v.trim()) else scanText = v
-                                },
-                                modifier = Modifier.weight(1f).focusRequester(scanFocus).onFocusChanged { manualFocused = it.isFocused }, singleLine = true,
-                                label = { Text("Type batch code (auto-scan is on)") },
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
-                                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { registerScanned(scanText) }),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(onClick = { registerScanned(scanText) }) { Text("Add") }
-                        }
                         // Post only when EVERY raw line is fully issued, not just the visible ones.
                         if (!totalTab) {
                             // Post what has been scanned: a batch can go out over several challans, and
@@ -554,13 +563,22 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
 private fun HeaderRow() {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Text("Item", Modifier.weight(1f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
-        NumCell("PMR", bold = true); NumCell("Scan", bold = true); NumCell("Pend", bold = true)
+        UomCell("UOM", bold = true)
+        NumCell("PMR", bold = true); NumCell("Scan", bold = true); NumCell("Pending", bold = true)
     }
 }
 
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.NumCell(text: String, color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface, bold: Boolean = false) {
-    Text(text, Modifier.width(62.dp), color = color, textAlign = TextAlign.End, fontSize = 13.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
+    Text(text, Modifier.width(58.dp), color = color, textAlign = TextAlign.End, fontSize = 13.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+}
+
+/** Unit of measure of a line (the PMR's request unit: Gms, Nos, ML …). */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.UomCell(text: String, bold: Boolean = false) {
+    Text(text, Modifier.width(44.dp), textAlign = TextAlign.End, fontSize = 12.sp, maxLines = 1,
+        color = if (bold) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
 }
 
 @Composable

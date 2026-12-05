@@ -39,6 +39,7 @@ import com.nutriobox.dutyallocation.ui.pmr.SubmittedScreen
 import com.nutriobox.dutyallocation.ui.stock.ProductionTrackingScreen
 import com.nutriobox.dutyallocation.ui.stock.StockHomeScreen
 import com.nutriobox.dutyallocation.ui.stock.StockIssueHubScreen
+import com.nutriobox.dutyallocation.ui.stock.StockIssueSummaryScreen
 import com.nutriobox.dutyallocation.ui.stock.StockIssueScreen
 import com.nutriobox.dutyallocation.ui.stock.StockReportScreen
 import com.nutriobox.dutyallocation.ui.stock.ValidationSettingsScreen
@@ -58,6 +59,7 @@ object Routes {
     const val STOCK_ISSUE = "stock_issue_screen"
     const val STOCK_ISSUE_PENDING = "stock_issue_pending"
     const val STOCK_ISSUE_SUBMITTED = "stock_issue_submitted"
+    const val STOCK_ISSUE_SUMMARY = "stock_issue_summary"
     const val STOCK_REPORT = "stock_report"
     const val STOCK_SETTINGS = "stock_settings"
     const val PMR_HOME = "pmr_home"
@@ -170,9 +172,11 @@ private fun SignedInGraph(
             StockIssueHubScreen(
                 onPending = { navController.navigate(Routes.STOCK_ISSUE_PENDING) },
                 onSubmitted = { navController.navigate(Routes.STOCK_ISSUE_SUBMITTED) },
+                onSummary = { navController.navigate(Routes.STOCK_ISSUE_SUMMARY) },
                 onBack = { navController.popBackStack() },
             )
         }
+        composable(Routes.STOCK_ISSUE_SUMMARY) { StockIssueSummaryScreen(repo = app.stockRepository, onBack = { navController.popBackStack() }) }
         composable(Routes.STOCK_ISSUE_PENDING) { StockIssueScreen(repo = app.stockRepository, operator = user.displayName, submittedMode = false, onBack = { navController.popBackStack() }) }
         composable(Routes.STOCK_ISSUE_SUBMITTED) { StockIssueScreen(repo = app.stockRepository, operator = user.displayName, submittedMode = true, onBack = { navController.popBackStack() }) }
         composable(Routes.STOCK_REPORT) { StockReportScreen(repo = app.stockRepository, onBack = { navController.popBackStack() }) }

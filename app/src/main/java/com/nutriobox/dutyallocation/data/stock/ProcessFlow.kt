@@ -21,6 +21,28 @@ object ProcessFlow {
     private fun str(s: Any?): String = (s?.toString() ?: "").trim()
     private fun datePart(s: Any?): String = str(s).take(10) // "2026-11-21T00:00:00" -> "2026-11-21"
 
+    /**
+     * Production date → material codes requested on a PMR that day. The department summary uses it
+     * to find the latest date a department (item group) has anything to issue, without building
+     * every day's PMRs.
+     */
+    fun requestCodesByDate(rows: List<List<Any?>>): Map<String, Set<String>> {
+        if (rows.isEmpty()) return emptyMap()
+        val header = rows[0]
+        fun col(name: String): Int = header.indexOfFirst { norm(it) == norm(name) }
+        val cDate = col("Production Date"); val cReqNo = col("Request No"); val cReqQty = col("Request Qty"); val cCode = col("Product Code")
+        if (cDate < 0 || cReqNo < 0 || cCode < 0) return emptyMap()
+        val out = HashMap<String, MutableSet<String>>()
+        for (idx in 1 until rows.size) {
+            val r = rows[idx]
+            fun get(i: Int): Any? = if (i in r.indices) r[i] else ""
+            if (str(get(cReqNo)).isEmpty() || (cReqQty >= 0 && num(get(cReqQty)) <= 0)) continue
+            val d = datePart(get(cDate)); val code = str(get(cCode))
+            if (d.length == 10 && code.isNotEmpty()) out.getOrPut(d) { HashSet() }.add(code)
+        }
+        return out
+    }
+
     /** [submitted] = true returns PMRs already fully issued (pending 0); false returns the still-pending ones. */
     fun transform(rows: List<List<Any?>>, date: String, submitted: Boolean = false): List<StockPmr> {
         if (rows.isEmpty()) return emptyList()

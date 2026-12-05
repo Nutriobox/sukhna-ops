@@ -332,6 +332,18 @@ class StockRepository(private val appContext: android.content.Context? = null) {
         ProcessFlow.transform(rows, date, submitted = true)
     }
 
+    /** EVERY PMR of a production date, pending and fully issued alike (the department summary). */
+    suspend fun allPmrs(date: String): List<StockPmr> = withContext(Dispatchers.IO) {
+        val rows = loadPfRows(force = false) ?: return@withContext emptyList()
+        ProcessFlow.transform(rows, date, submitted = false) + ProcessFlow.transform(rows, date, submitted = true)
+    }
+
+    /** Production date → material codes requested that day (see [ProcessFlow.requestCodesByDate]). */
+    suspend fun requestCodesByDate(force: Boolean = false): Map<String, Set<String>> = withContext(Dispatchers.IO) {
+        val rows = loadPfRows(force) ?: return@withContext emptyMap()
+        ProcessFlow.requestCodesByDate(rows)
+    }
+
     /** Stock lot by its batch code (any material), for barcode-gun scans. */
     fun lotByCode(code: String): BatchCode? =
         lots.firstOrNull { it.batchCode.equals(code, ignoreCase = true) && it.availableQty > 0 }

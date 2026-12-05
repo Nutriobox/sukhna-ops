@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.PendingActions
+import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -37,7 +38,7 @@ import com.nutriobox.dutyallocation.ui.theme.dutyColorsFor
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StockIssueHubScreen(onPending: () -> Unit, onSubmitted: () -> Unit, onBack: () -> Unit) {
+fun StockIssueHubScreen(onPending: () -> Unit, onSubmitted: () -> Unit, onSummary: () -> Unit, onBack: () -> Unit) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -45,7 +46,7 @@ fun StockIssueHubScreen(onPending: () -> Unit, onSubmitted: () -> Unit, onBack: 
                 title = {
                     Column {
                         Text("Stock Issue", style = MaterialTheme.typography.titleLarge)
-                        Text("Pending & submitted PMRs", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Pending & submitted stock issues", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") } },
@@ -54,9 +55,11 @@ fun StockIssueHubScreen(onPending: () -> Unit, onSubmitted: () -> Unit, onBack: 
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
-            Tile("Pending PMR", "PMRs still to issue (pending qty > 0)", Icons.Filled.PendingActions, dutyColorsFor(0), onPending)
+            Tile("Pending Stock Issue", "PMRs still to issue (pending qty > 0)", Icons.Filled.PendingActions, dutyColorsFor(0), onPending)
             Spacer(Modifier.height(16.dp))
-            Tile("Submitted PMR", "Already fully scanned (pending qty = 0)", Icons.AutoMirrored.Filled.ListAlt, dutyColorsFor(2), onSubmitted)
+            Tile("Submitted Stock Issue", "Already fully scanned (pending qty = 0)", Icons.AutoMirrored.Filled.ListAlt, dutyColorsFor(2), onSubmitted)
+            Spacer(Modifier.height(16.dp))
+            Tile("Department-wise Stock Issue Summary", "Per department and date: required, issued, pending", Icons.Filled.Summarize, dutyColorsFor(1), onSummary)
         }
     }
 }
