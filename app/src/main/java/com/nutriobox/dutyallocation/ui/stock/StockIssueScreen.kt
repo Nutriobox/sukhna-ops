@@ -119,8 +119,11 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     var lotsReady by remember { mutableStateOf(false) }
     var lotsBusy by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { lotsBusy = true; lotsReady = repo.loadLots(); lotsBusy = false }
-    // The validation rules are set centrally; take whatever the master app last published.
-    LaunchedEffect(Unit) { repo.loadSharedConfig() }
+    // The validation rules are set centrally; take whatever the master app last published, and
+    // re-read them every minute so a switch flipped in the master app reaches an open screen.
+    LaunchedEffect(Unit) {
+        while (true) { repo.loadSharedConfig(); kotlinx.coroutines.delay(60_000) }
+    }
 
     LaunchedEffect(date, submittedMode) {
         loading = true; sel = null; selProduct = null; totalTab = false
@@ -191,16 +194,21 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     fun registerScanned(raw: String) {
         val norm = raw.trim().uppercase()
         if (norm.isEmpty()) return
-        if (!repo.lotsLoaded) { error = "Stock list has not loaded yet — tap Reload stock, then scan again."; return }
         // Printed labels are CODE_BATCH_QTY; fall back to treating the whole string as a batch code.
         val label = StockCore.parseLabel(norm)
         val lot = repo.lotByCode(label.batchCode) ?: repo.lotByCode(norm)
-        // With FIFO off (or the master switch off) a batch missing from the phone's stock snapshot
-        // is not blocked: the label carries the material code, so the scan registers as printed and
-        // PACT itself checks the batch when the robot posts the challan. The snapshot is only a few
-        // hours old, so batches received or decanted since then are often missing from it.
-        if (lot == null && !StockCore.effectiveRules(config).fifo && label.materialCode.isNotEmpty()) {
+        // A batch missing from the phone's stock list is NEVER blocked: that list is a few hours old,
+        // so batches received or decanted since then are often not in it. The label carries the
+        // material code, so the scan registers as printed and PACT itself checks the batch when the
+        // robot posts the challan. FIFO / near-expiry can only judge batches the list knows.
+        if (lot == null) {
             val mat = label.materialCode
+            if (mat.isEmpty()) {
+                error = "This barcode (\"$norm\") has no material code, and its batch is not in the stock list" +
+                    (if (repo.lotsLoaded) "" else " (the stock list has not loaded yet)") +
+                    ". Scan the printed item label (CODE_BATCH_QTY)."
+                return
+            }
             val target = productBatches.firstOrNull { pendingOf(it, mat) > 0 }
             if (target == null) {
                 error = if (productBatches.any { p -> StockCore.issuableItems(p.items).any { it.materialCode == mat } })
@@ -212,26 +220,6 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
             list.add(ScanEntry(mat, label.batchCode, pendingOf(target, mat), System.currentTimeMillis()))
             if (!totalTab && keyOf(target) != selKey) sel = target
             scanText = ""
-            return
-        }
-        if (lot == null) {
-            val snap = repo.lotsSyncedAt?.take(16)?.replace("T", " ")
-            // Point at the batch that SHOULD be scanned: FIFO's next allowed lot for this material,
-            // i.e. the oldest stock still available. The label carries the material code.
-            val mine = if (label.materialCode.isNotEmpty()) repo.batchCodesFor(label.materialCode) else emptyList()
-            val wanted = StockCore.nextAllowedBatch(mine, label.materialCode, today, config, emptyList())
-                ?: StockCore.issuableBatches(mine, label.materialCode, today, config).firstOrNull()?.batchCode
-            val oldest = mine.firstOrNull { it.batchCode == wanted }
-            error = "Batch \"${label.batchCode}\" is not in the stock snapshot" +
-                (if (snap != null) " (synced $snap)" else "") + "." +
-                when {
-                    oldest != null ->
-                        " Oldest stock for ${label.materialCode} is ${oldest.batchCode}" +
-                            (if (oldest.receivedAt.isNotEmpty()) " (mfg ${oldest.receivedAt})" else "") +
-                            ", ${fmtQty(oldest.availableQty)} ${oldest.uom} — scan that one."
-                    mine.isNotEmpty() -> " ${mine.size} other lot(s) exist for ${label.materialCode}, none currently issuable."
-                    else -> " If this batch was made today, the snapshot predates it — sync stock and scan again."
-                }
             return
         }
         val mat = lot.materialCode
@@ -290,7 +278,7 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
         AlertDialog(
             onDismissRequest = { error = null; scanText = "" },
             confirmButton = { TextButton(onClick = { error = null; scanText = "" }) { Text("OK") } },
-            title = { Text("Blocked by validation") },
+            title = { Text("Scan not registered") },
             text = { Text(error!!) },
         )
     }
