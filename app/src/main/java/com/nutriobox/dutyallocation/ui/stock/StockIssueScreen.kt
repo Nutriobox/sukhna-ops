@@ -195,6 +195,25 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
         // Printed labels are CODE_BATCH_QTY; fall back to treating the whole string as a batch code.
         val label = StockCore.parseLabel(norm)
         val lot = repo.lotByCode(label.batchCode) ?: repo.lotByCode(norm)
+        // With FIFO off (or the master switch off) a batch missing from the phone's stock snapshot
+        // is not blocked: the label carries the material code, so the scan registers as printed and
+        // PACT itself checks the batch when the robot posts the challan. The snapshot is only a few
+        // hours old, so batches received or decanted since then are often missing from it.
+        if (lot == null && !StockCore.effectiveRules(config).fifo && label.materialCode.isNotEmpty()) {
+            val mat = label.materialCode
+            val target = productBatches.firstOrNull { pendingOf(it, mat) > 0 }
+            if (target == null) {
+                error = if (productBatches.any { p -> StockCore.issuableItems(p.items).any { it.materialCode == mat } })
+                    "$mat is already fully issued on every batch of this product."
+                else "$mat is not on this product's PMR."
+                return
+            }
+            val list = scanMap.getOrPut(keyOf(target)) { mutableStateListOf() }
+            list.add(ScanEntry(mat, label.batchCode, pendingOf(target, mat), System.currentTimeMillis()))
+            if (!totalTab && keyOf(target) != selKey) sel = target
+            scanText = ""
+            return
+        }
         if (lot == null) {
             val snap = repo.lotsSyncedAt?.take(16)?.replace("T", " ")
             // Point at the batch that SHOULD be scanned: FIFO's next allowed lot for this material,
