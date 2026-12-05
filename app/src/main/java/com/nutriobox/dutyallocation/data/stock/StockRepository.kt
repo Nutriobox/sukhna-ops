@@ -107,6 +107,12 @@ class StockRepository(private val appContext: android.content.Context? = null) {
     private val pmUrl = "https://opsdashboard.sukhnafoods.com/api/costing/pm"
     private var pmCategories: Map<String, String>? = null
     private var pmFetchedAt = 0L
+    // Product code → PACT product Group (RM-Dry Store, RM-Chiller, RM-PM, SFG-Chiller, FG …):
+    // the department in the Stock Issue summary. Empty until the pm feed carries the Group column.
+    private var pmGroups: Map<String, String> = emptyMap()
+
+    /** Product code → product-master Group (the summary's department). Loads the pm feed if needed. */
+    suspend fun productGroups(): Map<String, String> { productCategories(); return pmGroups }
 
     /** Product code → Inventory Category ("Raw Material", "Finished Goods", …; "-" when unset). Cached 10 min. */
     // ---- Shared validation rules ---------------------------------------------------------
@@ -262,20 +268,28 @@ class StockRepository(private val appContext: android.content.Context? = null) {
                     ?: return@use emptyMap<String, String>()
                 var codeCol = 0
                 var catCol = 8
+                var groupCol = -1
                 data.optJSONArray(0)?.let { header ->
                     for (i in 0 until header.length()) when (header.optString(i).trim()) {
                         "Product Code" -> codeCol = i
                         "Inventory Category" -> catCol = i
+                        "Group" -> groupCol = i
                     }
                 }
                 val map = HashMap<String, String>()
+                val groups = HashMap<String, String>()
                 for (i in 1 until data.length()) {
                     val row = data.optJSONArray(i) ?: continue
                     val code = row.optString(codeCol).trim()
                     if (code.isEmpty()) continue
                     val cat = row.optString(catCol).trim()
                     map[code] = if (cat.isEmpty() || cat == "null") "-" else cat
+                    if (groupCol >= 0) {
+                        val g = row.optString(groupCol).trim()
+                        if (g.isNotEmpty() && g != "null" && g != "-") groups[code] = g
+                    }
                 }
+                pmGroups = groups
                 pmCategories = map; pmFetchedAt = System.currentTimeMillis(); map
             }
         }.getOrNull() ?: cached ?: emptyMap()

@@ -60,7 +60,8 @@ private data class SumItem(val name: String, val uom: String, val lines: List<Su
 
 /**
  * Department-wise Stock Issue Summary.
- *  1. Choose the department (the Item Group each material belongs to, from the PACT product master).
+ *  1. Choose the department: each material's Group in the PACT product master (RM-Dry Store,
+ *     RM-Chiller, RM-Cold Store, RM-PM, RM-HK, SFG-…).
  *  2. The latest production date that department has PMR lines for comes up by itself; the arrows
  *     step to older / newer dates that have lines.
  *  3. Table: Item → each product whose PMRs ask for it · UOM · Required · Issued · Pending,
@@ -71,6 +72,7 @@ private data class SumItem(val name: String, val uom: String, val lines: List<Su
 @Composable
 fun StockIssueSummaryScreen(repo: StockRepository, onBack: () -> Unit) {
     var categories by remember { mutableStateOf<Map<String, String>?>(null) }
+    var groups by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var codesByDate by remember { mutableStateOf<Map<String, Set<String>>?>(null) }
     var dept by remember { mutableStateOf<String?>(null) }
     var date by remember { mutableStateOf<String?>(null) }
@@ -78,11 +80,15 @@ fun StockIssueSummaryScreen(repo: StockRepository, onBack: () -> Unit) {
     var loading by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        categories = repo.productCategories()
+        val c = repo.productCategories()
+        groups = repo.productGroups()
+        categories = c
         codesByDate = repo.requestCodesByDate()
     }
     val cats = categories ?: emptyMap()
-    fun deptOf(code: String) = StockCore.itemGroupFor(cats[code])
+    // Department = the product's Group in the PACT product master (RM-Dry Store, RM-Chiller, RM-PM …).
+    // A product with no Group (or before the feed carries the column) falls back to Dry / Cold Store.
+    fun deptOf(code: String) = groups[code] ?: StockCore.itemGroupFor(cats[code])
     // Output lines (WIP / FG) are produced, not issued: never part of a department's issue.
     fun isOutputCode(code: String) = code.trim().uppercase().let { it.startsWith("WP") || it.startsWith("FG") || it.startsWith("WN") }
 
