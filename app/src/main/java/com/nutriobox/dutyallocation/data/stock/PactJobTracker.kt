@@ -22,6 +22,9 @@ data class PactJob(
     val finishedAt: Long? = null,      // phone time the job reached posted / error
 ) {
     val done get() = status == "posted" || status == "error" || status == "cancelled"
+    /** Still worth asking the server about: a failed job can be put back in the queue on the PACT box
+     *  and run again, so only posted / cancelled are final. */
+    val watching get() = status != "posted" && status != "cancelled"
 }
 
 /**
@@ -55,7 +58,7 @@ object PactJobTracker {
 
     private fun save() {
         val arr = JSONArray()
-        _jobs.value.filter { !it.done }.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title)) }
+        _jobs.value.filter { it.watching }.forEach { arr.put(JSONObject().put("id", it.id).put("title", it.title)) }
         prefs?.edit()?.putString("jobs", arr.toString())?.apply()
     }
 
@@ -79,9 +82,10 @@ object PactJobTracker {
         if (keep.size != _jobs.value.size) { _jobs.value = keep; save() }
     }
 
-    /** One status read for every unfinished job. Network failures leave the bar as it was. */
+    /** One status read for every job not posted / cancelled -- failed ones too, so a job re-queued
+     *  on the PACT box shows its new run here. Network failures leave the bar as it was. */
     suspend fun poll() = withContext(Dispatchers.IO) {
-        val open = _jobs.value.filter { !it.done }
+        val open = _jobs.value.filter { it.watching }
         if (open.isEmpty()) return@withContext
         runCatching {
             val req = Request.Builder().url("$API?ids=${open.joinToString(",") { it.id.toString() }}&t=${System.currentTimeMillis()}").get().build()
@@ -94,8 +98,9 @@ object PactJobTracker {
                 val now = System.currentTimeMillis()
                 _jobs.value = _jobs.value.map { j ->
                     val o = byId[j.id] ?: return@map j
-                    if (j.done) return@map j
+                    if (!j.watching) return@map j
                     val status = o.optString("status", j.status)
+                    if (j.status == "error" && status == "error") return@map j     // still failed: keep its time
                     val note = o.optString("note").takeUnless { it == "null" }.orEmpty()
                     val voucher = o.optString("voucherNo").takeUnless { it.isBlank() || it == "null" }
                     when (status) {
@@ -106,9 +111,9 @@ object PactJobTracker {
                         else -> {
                             // "progress:<pct>|<step>" while running; queued rows have no note yet.
                             val m = Regex("""^progress:(\d+)\|(.*)$""").find(note)
-                            if (m != null) j.copy(status = status, pct = m.groupValues[1].toInt().coerceIn(0, 99),
+                            if (m != null) j.copy(status = status, finishedAt = null, voucherNo = null, pct = m.groupValues[1].toInt().coerceIn(0, 99),
                                 step = m.groupValues[2].ifBlank { "Working in PACT" })
-                            else j.copy(status = status, step = if (status == "queued")
+                            else j.copy(status = status, finishedAt = null, voucherNo = null, pct = 0, step = if (status == "queued")
                                 (if (note.isNotBlank()) note else "Waiting for the PACT robot") else "Working in PACT")
                         }
                     }
