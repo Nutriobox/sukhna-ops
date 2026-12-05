@@ -60,12 +60,12 @@ private data class SumItem(val name: String, val uom: String, val lines: List<Su
 
 /**
  * Department-wise Stock Issue Summary.
- *  1. Choose the department: each material's Group in the PACT product master (RM-Dry Store,
- *     RM-Chiller, RM-Cold Store, RM-PM, RM-HK, SFG-…).
- *  2. The latest production date that department has PMR lines for comes up by itself; the arrows
- *     step to older / newer dates that have lines.
+ *  1. Date first: the latest production date (not after today) in the PACT Process Flow Report
+ *     comes up by itself; the arrows step to older / newer dates that have PMR lines.
+ *  2. Then the department: the departments with lines on that date, where a material's department
+ *     is its Group in the PACT product master (RM-Dry Store, RM-Chiller, RM-Cold Store, RM-PM …).
  *  3. Table: Item → each product whose PMRs ask for it · UOM · Required · Issued · Pending,
- *     with a Total row per item. Required / Issued come from the PACT Process Flow Report feed;
+ *     with a Total row per item. Quantities come from the Process Flow Report feed;
  *     challans posted from this phone that PACT has not processed yet count as issued.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,18 +93,23 @@ fun StockIssueSummaryScreen(repo: StockRepository, onBack: () -> Unit) {
     fun isOutputCode(code: String) = code.trim().uppercase().let { it.startsWith("WP") || it.startsWith("FG") || it.startsWith("WN") }
 
     val ready = categories != null && codesByDate != null
-    val departments = if (!ready) emptyList() else
-        codesByDate!!.values.asSequence().flatten().filterNot { isOutputCode(it) }.map { deptOf(it) }.distinct().sorted().toList()
-    // Dates the chosen department has PMR lines on, newest first.
-    val deptDates = if (!ready || dept == null) emptyList() else
-        codesByDate!!.filter { (_, codes) -> codes.any { !isOutputCode(it) && deptOf(it) == dept } }.keys.sortedDescending()
+    // Production dates in the Process Flow feed that have something to issue, newest first.
+    val dates = if (!ready) emptyList() else
+        codesByDate!!.filter { (_, codes) -> codes.any { !isOutputCode(it) } }.keys.sortedDescending()
+    // Departments (product-master Group) that have PMR lines on the chosen date.
+    val departments = if (!ready || date == null) emptyList() else
+        (codesByDate!![date] ?: emptySet()).asSequence().filterNot { isOutputCode(it) }.map { deptOf(it) }.distinct().sorted().toList()
 
-    // Choosing a department brings up its latest date (not after today) by itself.
-    LaunchedEffect(dept, ready) {
-        if (dept != null && ready) {
+    // The latest date (not after today) comes up by itself once the feed has loaded.
+    LaunchedEffect(ready) {
+        if (ready && date == null) {
             val today = StockCore.today()
-            date = deptDates.firstOrNull { it <= today } ?: deptDates.firstOrNull()
+            date = dates.firstOrNull { it <= today } ?: dates.firstOrNull()
         }
+    }
+    // A department that has nothing on the newly chosen date is cleared.
+    LaunchedEffect(date, ready) {
+        if (ready && dept != null && dept !in departments) dept = null
     }
     LaunchedEffect(date) {
         val d = date ?: return@LaunchedEffect
@@ -152,34 +157,36 @@ fun StockIssueSummaryScreen(repo: StockRepository, onBack: () -> Unit) {
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            // 1) Department
-            Text("Department", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            // 1) Date — the latest one comes up by itself; arrows move between dates that have PMR lines.
+            Text("Date", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             if (!ready) {
-                Text("Loading departments…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-            } else if (departments.isEmpty()) {
-                Text("No PMR lines in the PACT feed.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-            } else {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
-                    departments.forEach { d ->
-                        FilterChip(selected = dept == d, onClick = { dept = d }, label = { Text(d) }, modifier = Modifier.padding(end = 8.dp))
-                    }
-                }
-            }
-            if (dept == null) {
-                if (ready && departments.isNotEmpty())
-                    Text("Choose a department to see its stock issue.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
+                Text("Loading PMRs from PACT…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                 return@Column
             }
-
-            // 2) Date — the latest one comes up by itself; arrows move between dates that have lines.
-            val idx = deptDates.indexOf(date)
+            if (dates.isEmpty()) {
+                Text("No PMR lines in the PACT feed.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                return@Column
+            }
+            val idx = dates.indexOf(date)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(enabled = idx >= 0 && idx < deptDates.size - 1, onClick = { date = deptDates[idx + 1] }) { Icon(Icons.Filled.ChevronLeft, "Older date") }
+                IconButton(enabled = idx >= 0 && idx < dates.size - 1, onClick = { date = dates[idx + 1] }) { Icon(Icons.Filled.ChevronLeft, "Older date") }
                 Text(
                     date?.split("-")?.reversed()?.joinToString("/") ?: "No dates",
                     Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium,
                 )
-                IconButton(enabled = idx > 0, onClick = { date = deptDates[idx - 1] }) { Icon(Icons.Filled.ChevronRight, "Newer date") }
+                IconButton(enabled = idx > 0, onClick = { date = dates[idx - 1] }) { Icon(Icons.Filled.ChevronRight, "Newer date") }
+            }
+
+            // 2) Department — the ones with PMR lines on that date.
+            Text("Department", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+                departments.forEach { d ->
+                    FilterChip(selected = dept == d, onClick = { dept = d }, label = { Text(d) }, modifier = Modifier.padding(end = 8.dp))
+                }
+            }
+            if (dept == null) {
+                Text("Choose a department to see its stock issue.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
+                return@Column
             }
 
             // 3) Table
