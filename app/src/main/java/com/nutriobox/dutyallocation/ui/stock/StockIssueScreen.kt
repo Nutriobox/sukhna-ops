@@ -194,6 +194,10 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
     fun registerScanned(raw: String) {
         val norm = raw.trim().uppercase()
         if (norm.isEmpty()) return
+        // Two labels read as ONE scan (the gun fired twice before the field cleared) arrive glued:
+        // "RM0245_RD0154/20082601_500RM0156_RD0065/29112601_500". Split them and register each.
+        val glued = Regex("""[A-Z]{2,3}\d{3,6}_.+?_\d+(?:\.\d+)?(?=[A-Z]{2,3}\d{3,6}_|$)""").findAll(norm).map { it.value }.toList()
+        if (glued.size > 1) { glued.forEach { registerScanned(it) }; return }
         // Printed labels are CODE_BATCH_QTY; fall back to treating the whole string as a batch code.
         val label = StockCore.parseLabel(norm)
         val lot = repo.lotByCode(label.batchCode) ?: repo.lotByCode(norm)
@@ -207,6 +211,11 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                 error = "This barcode (\"$norm\") has no material code, and its batch is not in the stock list" +
                     (if (repo.lotsLoaded) "" else " (the stock list has not loaded yet)") +
                     ". Scan the printed item label (CODE_BATCH_QTY)."
+                return
+            }
+            // A batch code the gun mangled ("\/03092602") must not reach PACT: refuse it here.
+            if (!Regex("""^[A-Z0-9][A-Z0-9/.\-]{4,}$""").matches(label.batchCode)) {
+                error = "The batch on this label read as \"${label.batchCode}\", which is not a valid batch code. Scan the label again."
                 return
             }
             val target = productBatches.firstOrNull { pendingOf(it, mat) > 0 }
