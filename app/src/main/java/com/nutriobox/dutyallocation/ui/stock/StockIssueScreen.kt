@@ -128,6 +128,20 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
         loading = false
     }
 
+    // Pull the PMRs from PACT again when the screen opens (and on Refresh): otherwise a PMR raised
+    // in PACT shows up only at the next 6-hourly scheduled pull. Skipped if the feed is < 10 min old.
+    // The list updates in place, so an operator already scanning a PMR is not thrown out of it.
+    var pfBusy by remember { mutableStateOf(false) }
+    var pfTick by remember { mutableStateOf(0) }
+    var pfAge by remember { mutableStateOf(repo.pfAgeMinutes()) }
+    LaunchedEffect(pfTick) {
+        pfBusy = true
+        val fresh = repo.refreshPmrsFromPact(minAgeMin = if (pfTick == 0) 10 else 2)
+        pfBusy = false
+        pfAge = repo.pfAgeMinutes()
+        if (fresh) pmrs = if (submittedMode) repo.submittedPmrs(date) else repo.pendingPmrs(date)
+    }
+
     // Scans are kept per PMR-batch so switching batch tabs never loses what was scanned.
     val scanMap = remember { mutableStateMapOf<String, SnapshotStateList<ScanEntry>>() }
     fun keyOf(p: StockPmr) = "${p.pmrNo}#${p.batchNo}"
@@ -311,6 +325,22 @@ fun StockIssueScreen(repo: StockRepository, operator: String, submittedMode: Boo
                         IconButton(onClick = { date = StockCore.addDays(date, 1) }) { Icon(Icons.Filled.ChevronRight, "Next day") }
                         TextButton(onClick = { date = StockCore.today() }) { Text("Today") }
                     }
+                    // How fresh the PMR list is, and a manual pull from PACT.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                pfBusy -> "Refreshing PMRs from PACT… (1–3 min)"
+                                pfAge == null -> "PMRs from PACT"
+                                pfAge!! < 1 -> "PMRs from PACT · updated just now"
+                                pfAge!! < 60 -> "PMRs from PACT · updated ${pfAge} min ago"
+                                else -> "PMRs from PACT · updated ${pfAge!! / 60} h ago"
+                            },
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(enabled = !pfBusy, onClick = { pfTick++ }) { Text(if (pfBusy) "Refreshing…" else "Refresh") }
+                    }
+                    if (pfBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 4.dp))
                     if (loading) Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 24.dp))
                     else if (pmrs.isEmpty()) Text(
                         if (submittedMode) "No submitted PMRs for this date." else "No pending PMRs for this date.",

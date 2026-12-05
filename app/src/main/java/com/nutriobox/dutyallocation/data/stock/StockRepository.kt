@@ -63,6 +63,41 @@ class StockRepository(private val appContext: android.content.Context? = null) {
     private var pfRows: List<List<Any?>>? = null
     private var pfFetchedAt = 0L
     private val pfTtlMs = 120_000L
+    /** When the PMR feed (PACT Process Flow Report) was last pulled from PACT. Null until loaded. */
+    var pfSyncedAt: String? = null
+        private set
+
+    /** Minutes since the PMR feed was pulled from PACT, or null if unknown. */
+    fun pfAgeMinutes(): Long? = pfSyncedAt?.let { s ->
+        runCatching { java.time.Duration.between(java.time.OffsetDateTime.parse(s).toInstant(), java.time.Instant.now()).toMinutes() }.getOrNull()
+    }
+
+    /**
+     * Ask the dashboard to pull the Process Flow Report from PACT again (the sync worker on the
+     * PACT box takes ~1–3 min), then wait until the feed's synced_at moves. Without this a PMR
+     * raised in PACT reaches Stock Issue only at the next 6-hourly scheduled pull.
+     * Skipped when the feed is younger than [minAgeMin] minutes, so phones opening the screen
+     * one after another don't each start a PACT pull. Returns true when fresh rows are in hand.
+     */
+    suspend fun refreshPmrsFromPact(minAgeMin: Long = 10): Boolean = withContext(Dispatchers.IO) {
+        loadPfRows(force = true)
+        val age = pfAgeMinutes()
+        if (age != null && age < minAgeMin) return@withContext false
+        val before = pfSyncedAt
+        val queued = runCatching {
+            val req = Request.Builder().url("https://opsdashboard.sukhnafoods.com/api/sync-costing?report=pf")
+                .post("{}".toRequestBody("application/json".toMediaType())).build()
+            http.newCall(req).execute().use { resp -> resp.isSuccessful && JSONObject(resp.body?.string().orEmpty()).optBoolean("ok", false) }
+        }.getOrElse { false }
+        if (!queued) return@withContext false
+        // Each check re-reads the feed (~285 KB gzipped); a pull usually lands in ~1.5 min.
+        for (i in 0 until 15) {                       // up to ~5 min
+            kotlinx.coroutines.delay(20_000)
+            loadPfRows(force = true)
+            if (pfSyncedAt != null && pfSyncedAt != before) return@withContext true
+        }
+        false
+    }
 
     private fun loadPfRows(force: Boolean): List<List<Any?>>? {
         val cached = pfRows
@@ -71,11 +106,13 @@ class StockRepository(private val appContext: android.content.Context? = null) {
             val req = Request.Builder().url("$pfUrl?t=${System.currentTimeMillis()}").get().build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw RuntimeException("pf ${resp.code}")
-                val data = JSONObject(resp.body?.string().orEmpty()).optJSONArray("data") ?: return@use null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val data = root.optJSONArray("data") ?: return@use null
                 val rows = (0 until data.length()).map { i ->
                     val row = data.optJSONArray(i)
                     if (row == null) emptyList<Any?>() else (0 until row.length()).map { c -> row.opt(c) }
                 }
+                pfSyncedAt = root.optString("synced_at").takeIf { it.isNotBlank() && it != "null" }
                 pfRows = rows; pfFetchedAt = System.currentTimeMillis(); rows
             }
         }.getOrNull() ?: cached   // keep last good snapshot if a refresh fails
